@@ -2,13 +2,37 @@
 
 > **Goal:** Move **both** apps off Vercel and host them on Aman's Ubuntu server (`amanserver-1`), with a reproducible GitHub Actions → GHCR → SSH CI/CD pipeline for each.
 >
-> **Status:** Implementation plan. Everything below is written so you can execute it yourself, in order, from a fresh Ubuntu install.
+> **Status:** In progress — **menu-saas is live** at `https://menu.qveyra.com`; TrackIt and final cutover remain.
+> Last updated: **2026-12-26**.
 >
 > **Repos:**
 > - `menu-saas`: `/Users/nobeldhakal/Desktop/menu-saas` (`github.com/AmanMahato2579/menu-saas`, branch `dev`/`main`)
 > - `TrackIt`: `/Users/nobeldhakal/Desktop/TrackIt` (`github.com/aarogyaojha/TrackIt`, branch `main`)
 >
-> **Server:** Aman's Ubuntu machine on Tailscale (`amanserver-1.taildb35a5.ts.net`, `100.98.133.23`). At the time this plan was written `tailscale status` reported it **offline (last seen 2d ago)** — bring it online before starting.
+> **Server:** Aman's Ubuntu machine `amanserver-1` — LAN `192.168.1.98`, Tailscale `100.66.39.107`, public IPv4 `27.34.65.100`.
+>
+> **Live domain:** `qveyra.com` (Cloudflare DNS, SSL/TLS **Flexible**), subdomains `menu.qveyra.com` and `trackit.qveyra.com`.
+> **Tunnel:** `aman-server`, ID `d84022d2-e92c-40de-8b1f-360de56c2320`, both CNAMEs → `http://127.0.0.1:18080`.
+
+---
+
+## Progress snapshot (2026-12-26)
+
+| Area | Status | Notes |
+|---|---|---|
+| Domain + Cloudflare Tunnel + nginx (`18080`) | ✅ Done | CableOS/CasaOS owns `:8080`, so local nginx listens on `18080` |
+| Ubuntu prep (deploy user, Docker, UFW, GHCR login) | ✅ Done | `deploy` user in `docker` group; swap file not verified |
+| Tailscale in GitHub Actions | ✅ Done | `tailscale/github-action@v4` + OAuth client (`tag:ci`) + ACL `tag:ci → 100.66.39.107:22` |
+| `menu-saas` CI/CD → GHCR → home server | ✅ Done | `sha-ad25d10` live; `https://menu.qveyra.com/api/health` → `200 {"ok":true,"db":"up"}` |
+| Prisma migrations from container | ✅ Done | Full `node_modules` in runtime image; `DIRECT_URL` derived to Supabase IPv4 session pooler (`:5432`) because `db.*.supabase.co:5432` is IPv6-only/flaky |
+| `menu-saas` daily-reset cron | ✅ Done | `/srv/menu-saas/run-daily-reset.sh` in `deploy`'s crontab (`CRON_TZ=UTC`, `15 19 * * *`); tested OK; Vercel cron disabled `2026-12-27T14:05Z` |
+| TrackIt repo Dockerfiles + CI/CD | ✅ Done | `6fbb269` on `dev`, merged to `main` via PR #1 (`1105a91`); production `main` deploy `52120279603` passed |
+| TrackIt server stack + Mongo replica set | ✅ Done | `mongo` + `rs0` (fresh DB approved by TrackIt owner — no data migration), `trackit-api`, `trackit-web` live at `https://trackit.qveyra.com` (`/health` 200, `/` 200); superadmin seeded |
+| Daily backups | ✅ Done | Mongo `mongodump` + 14-day retention at 18:30 UTC; Supabase handles Postgres backups |
+| Vercel cutover + mobile-data check | ✅ Done | Phone mobile-data check passed for both domains; `menu-saas` Vercel cron disabled (`disabledAt` set), no Vercel custom domains; TrackIt's Vercel data not needed (fresh DB approved) |
+| Final optional hardening | ⬜ Deferred / future changes | Real Resend key, copy backups off-server, required reviewers on `home-server`, disconnect Vercel auto-deploys; QR URLs generated on the fly (no stored Vercel URLs to fix) |
+
+**Everything in the migration plan is done.** Both apps are live on Aman's server with CI/CD, cron, backups, and Vercel cron disabled; the remaining items are optional future improvements kept in this plan.
 >
 > **This document replaces the old `CICD-PLAN.md`.** The old plan covered `menu-saas` only and said "no automatic migrations" (§9); the current `scripts/deploy-server.sh` applies committed Prisma migrations automatically before replacing the app. This plan follows the **current code**, not the old draft.
 
@@ -23,9 +47,9 @@
    - `TrackIt` uses `CORS_ORIGIN` to build check-in and ticket QR URLs (`apps/api/src/modules/organizations/organization.service.ts:339`, `apps/api/src/modules/tickets/ticket.response.ts`).
    
    If you launch on a temporary IP/Tailscale URL and change to a real domain later, previously generated QR codes will point to the old address.
-4. **One domain, two hostnames** (cheapest and simplest): e.g. buy `yourdomain.com` and use:
-   - `https://menu.yourdomain.com` → menu-saas
-   - `https://trackit.yourdomain.com` → TrackIt
+4. **One domain, two hostnames** (cheapest and simplest): e.g. buy `qveyra.com` and use:
+   - `https://menu.qveyra.com` → menu-saas
+   - `https://trackit.qveyra.com` → TrackIt
 
 ```
 Internet / customers
@@ -36,10 +60,10 @@ Internet / customers
 │ Aman's Ubuntu server                                              │
 │                                                                   │
 │  nginx (local reverse proxy, one TLS cert)                         │
-│   ├─ menu.yourdomain.com    ──► 127.0.0.1:3000  menu-saas-app      │
+│   ├─ menu.qveyra.com    ──► 127.0.0.1:3000  menu-saas-app      │
 │   │                                             + menu-saas-redis  │
 │   │                                             + Postgres (Supabase or local profile)
-│   └─ trackit.yourdomain.com ──► 127.0.0.1:3001  trackit-web        │
+│   └─ trackit.qveyra.com ──► 127.0.0.1:3001  trackit-web        │
 │         ├─ /api/v1/*        ──► 127.0.0.1:4000  trackit-api        │
 │         └─ /health          ──► 127.0.0.1:4000  trackit-api        │
 │                                             + mongo (replSet rs0)  │
@@ -50,7 +74,7 @@ Internet / customers
    GitHub Actions ──► GHCR (private images)
 ```
 
-**Why proxy TrackIt's `/api/v1` through the same hostname?** `apps/web/src/lib/api/client.ts` sets `baseURL = ${NEXT_PUBLIC_API_URL}/api/v1` with `withCredentials: true`. Setting `NEXT_PUBLIC_API_URL=https://trackit.yourdomain.com` makes all API calls and refresh-cookie requests **same-origin** — no cross-site cookie/CORS headaches. `CORS_ORIGIN` on the API is still set to the exact web origin because QR URLs are built from it.
+**Why proxy TrackIt's `/api/v1` through the same hostname?** `apps/web/src/lib/api/client.ts` sets `baseURL = ${NEXT_PUBLIC_API_URL}/api/v1` with `withCredentials: true`. Setting `NEXT_PUBLIC_API_URL=https://trackit.qveyra.com` makes all API calls and refresh-cookie requests **same-origin** — no cross-site cookie/CORS headaches. `CORS_ORIGIN` on the API is still set to the exact web origin because QR URLs are built from it.
 
 **GHCR namespaces:** GitHub Actions can push with the automatic `GITHUB_TOKEN` only into the namespace that owns the repo. So:
 - `ghcr.io/amanmahato2579/menu-saas` (owner: `amanmahato2579`)
@@ -63,20 +87,29 @@ Aman's server needs a read-only `read:packages` PAT that can read **both** names
 ## 1. Buy and connect domains
 
 ### 1.1 Buy the domain
-1. Buy `yourdomain.com` at any registrar (Namecheap, Cloudflare Registrar, Porkbun, GoDaddy) — ~$10–15/year.
+1. Buy `qveyra.com` at any registrar (Namecheap, Cloudflare Registrar, Porkbun, GoDaddy) — ~$10–15/year.
 2. If you choose Cloudflare Tunnel (recommended below), transfer/use Cloudflare for DNS (free) so `cloudflared` can auto-create DNS records.
 
 ### 1.2 Make the server reachable from the public internet
 Pick **one** option. **Option A is recommended for a home/laptop Ubuntu server** because it needs no router port-forwarding and works even if the ISP changes the public IP.
 
-#### Option A — Cloudflare Tunnel (no open ports on the router)
+#### Option A — Cloudflare Tunnel (no open ports on the router) ✅ **CHOSEN & DEPLOYED**
+Actual values used:
+- Tunnel: `aman-server` (`d84022d2-e92c-40de-8b1f-360de56c2320`)
+- Cloudflare DNS: CNAME `menu.qveyra.com` and `trackit.qveyra.com` → `<id>.cfargotunnel.com`
+- Encryption mode: **Flexible** (nginx is HTTP-only locally)
+- Local nginx listens on **`18080`**, not `8080` (CasaOS `docker-proxy` owns `192.168.1.98:8080`)
+
+> Note: direct public-IP SSH forwarding (`27.34.65.100:22 → 192.168.1.98:22`) was attempted first but abandoned because the router admin page (`192.168.1.254`) was inaccessible. GitHub Actions reaches the server over **Tailscale** instead.
+
+Original setup steps (for reference):
 1. On the server:
    ```bash
    sudo apt update && sudo apt install -y curl
    curl -L --output cloudflared.deb https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
    # If the server is ARM64 (check `uname -m`): use cloudflared-linux-arm64.deb
    sudo dpkg -i cloudflared.deb
-   cloudflared tunnel login          # opens a browser; log in to Cloudflare, pick yourdomain.com
+   cloudflared tunnel login          # opens a browser; log in to Cloudflare, pick qveyra.com
    cloudflared tunnel create aman-server
    ```
    Note the tunnel ID and the generated credentials file path from the output.
@@ -85,22 +118,22 @@ Pick **one** option. **Option A is recommended for a home/laptop Ubuntu server**
    tunnel: <TUNNEL_ID>
    credentials-file: /root/.cloudflared/<TUNNEL_ID>.json
    ingress:
-     - hostname: menu.yourdomain.com
-       service: http://127.0.0.1:8080
-     - hostname: trackit.yourdomain.com
-       service: http://127.0.0.1:8080
+     - hostname: menu.qveyra.com
+       service: http://127.0.0.1:18080
+     - hostname: trackit.qveyra.com
+       service: http://127.0.0.1:18080
      - service: http_status:404
    ```
-   (Port `8080` is local nginx — see §2.4. Cloudflare handles HTTPS; nginx only serves HTTP on localhost.)
+   (Port `18080` is local nginx — see §2.4. Cloudflare handles HTTPS; nginx only serves HTTP on localhost.)
 3. Create DNS records and install the tunnel as a service:
    ```bash
-   cloudflared tunnel route dns aman-server menu.yourdomain.com
-   cloudflared tunnel route dns aman-server trackit.yourdomain.com
+   cloudflared tunnel route dns aman-server menu.qveyra.com
+   cloudflared tunnel route dns aman-server trackit.qveyra.com
    sudo cloudflared service install
    sudo systemctl enable --now cloudflared
    sudo systemctl status cloudflared
    ```
-4. In Cloudflare Dashboard → SSL/TLS → Overview, set encryption mode to **Full** (or **Flexible** if nginx has no cert yet; with local nginx HTTP-only on 8080, use **Flexible**). Never leave it on "Off".
+4. In Cloudflare Dashboard → SSL/TLS → Overview, set encryption mode to **Full** (or **Flexible** if nginx has no cert yet; with local nginx HTTP-only on 18080, use **Flexible**). Never leave it on "Off".
 
 #### Option B — Direct port forwarding + Let's Encrypt (if you have a public IP and can access the router)
 1. Reserve a static local IP for the Ubuntu machine in your router's DHCP settings (e.g. `192.168.1.50`).
@@ -109,12 +142,12 @@ Pick **one** option. **Option A is recommended for a home/laptop Ubuntu server**
 4. Install certbot and get a cert after nginx is configured (§2.4):
    ```bash
    sudo apt install -y certbot python3-certbot-nginx
-   sudo certbot --nginx -d menu.yourdomain.com -d trackit.yourdomain.com
+   sudo certbot --nginx -d menu.qveyra.com -d trackit.qveyra.com
    sudo certbot renew --dry-run
    ```
    Certbot edits the nginx files automatically to enable HTTPS and port 443.
 
-> **Check before going further:** `curl -I https://menu.yourdomain.com` and `curl -I https://trackit.yourdomain.com` should eventually return a response from nginx (502 until the app containers are up is fine). Also test from a phone on **mobile data** — not just over Tailscale/Wi-Fi.
+> **Check before going further:** `curl -I https://menu.qveyra.com` and `curl -I https://trackit.qveyra.com` should eventually return a response from nginx (502 until the app containers are up is fine). Also test from a phone on **mobile data** — not just over Tailscale/Wi-Fi.
 
 ---
 
@@ -174,7 +207,7 @@ If this is an old laptop with little RAM, add a swap file (e.g. `sudo fallocate 
 Create `/etc/nginx/sites-available/apps`:
 ```nginx
 server {
-    listen 8080 default_server;
+    listen 18080 default_server;
     server_name _;
 
     client_max_body_size 10m;
@@ -185,8 +218,8 @@ server {
 }
 
 server {
-    listen 8080;
-    server_name menu.yourdomain.com;
+    listen 18080;
+    server_name menu.qveyra.com;
 
     location / {
         proxy_pass http://127.0.0.1:3000;
@@ -201,8 +234,8 @@ server {
 }
 
 server {
-    listen 8080;
-    server_name trackit.yourdomain.com;
+    listen 18080;
+    server_name trackit.qveyra.com;
 
     client_max_body_size 1m;   # API body parser limit is 100kb
 
@@ -237,7 +270,7 @@ sudo rm -f /etc/nginx/sites-enabled/default
 sudo ln -s /etc/nginx/sites-available/apps /etc/nginx/sites-enabled/apps
 sudo nginx -t && sudo systemctl reload nginx
 ```
-> With **Option B** (certbot), nginx listens on `80` instead of `8080`, and Cloudflare Tunnel is not used. Adjust `listen 80;` and let certbot add the 443 blocks. In that case `X-Forwarded-Proto $scheme` is correct; with Cloudflare Tunnel pass `$http_x_forwarded_proto`.
+> With **Option B** (certbot), nginx listens on `80` instead of `18080`, and Cloudflare Tunnel is not used. Adjust `listen 80;` and let certbot add the 443 blocks. In that case `X-Forwarded-Proto $scheme` is correct; with Cloudflare Tunnel pass `$http_x_forwarded_proto`.
 
 ### 2.5 GHCR pull authentication on the server
 Create a **read-only** Personal Access Token (`read:packages` only) on GitHub from an account that has read access to both GHCR namespaces:
@@ -256,32 +289,50 @@ sudo -u deploy docker login ghcr.io --username '<github-username>' --password-st
 
 ## 3. App 1 — menu-saas
 
-### 3.1 What already exists in the repo (no new Dockerfile needed)
-- `Dockerfile` — Node 22 Alpine, 3-stage, `output: "standalone"`, carries Prisma engine, healthcheck on `/api/health`.
+### 3.1 What already exists in the repo (no new Dockerfile needed) ✅
+- `Dockerfile` — Node 22 Alpine, 3-stage, `output: "standalone"`, carries **full `node_modules`** so `prisma migrate deploy` has all transitive deps (`@prisma/config` → `effect`), healthcheck on `/api/health`.
 - `docker-compose.yml` — `app` on `127.0.0.1:3000`, private `redis:7-alpine` (atomic login throttling), optional `local-db` Postgres profile.
-- `scripts/deploy-server.sh` — sources `.env` + `deploy.env`, pulls image, runs `prisma migrate deploy` **from the pulled image**, replaces app, polls `/api/health` (30×2s), prunes dangling images.
+- `scripts/deploy-server.sh` — sources `.env` + `deploy.env`, derives `DIRECT_URL` to Supabase's IPv4 session pooler (`:5432`), pulls image, runs `prisma migrate deploy` **from the pulled image**, replaces app, polls `/api/health` (30×2s), prunes dangling images. Delivered to the server as base64 over SSH by CI (avoids `appleboy/scp-action` container issues).
 - `.github/workflows/ci.yml` — lint, typecheck, `npm test`, build, Docker build validation.
-- `.github/workflows/deploy.yml` — builds & pushes `sha-<commit>` and `<branch>` to GHCR, then SSH-deploys via `deploy-server.sh`.
+- `.github/workflows/deploy.yml` — builds & pushes `sha-<commit>` to GHCR, connects to Tailscale, `actions/checkout@v4`, then SSH-deploys via `deploy-server.sh`.
 
-### 3.2 GitHub configuration for `menu-saas`
-**Settings → Environments:** create `home-server-dev` (no reviewers) and `home-server` (add required reviewers for `main`).
+### 3.2 GitHub configuration for `menu-saas` ✅
+**Settings → Environments:** `home-server-dev` and `home-server` created. (No required reviewers configured on `home-server` yet — set them if you want manual approval for `main`.)
 
 **Settings → Secrets and variables → Actions → Variables:**
 | Variable | Value |
 |---|---|
-| `NEXT_PUBLIC_APP_URL` | `https://menu.yourdomain.com` (no trailing slash; baked into JS at build time) |
-| `NEXT_PUBLIC_VAPID_PUBLIC_KEY` | Existing production VAPID public key — **reuse the Vercel one** so existing subscribers keep working |
+| `NEXT_PUBLIC_APP_URL` | `https://menu.qveyra.com` |
+| `NEXT_PUBLIC_VAPID_PUBLIC_KEY` | `BFJk0JcIl_mYlSVKf9OF4ympYDo3m37wlIKibv6j_VnmppH9uIIaHyrq94jfnc8-FWWww6Dvxp1O_RExfH74R7M` (reused from Vercel) |
 | `SERVER_APP_DIR` | `/srv/menu-saas` |
 
 **Secrets:**
 | Secret | Value |
 |---|---|
-| `SERVER_HOST` | `100.98.133.23` (Tailscale IP) or SSH hostname |
+| `SERVER_HOST` | `100.66.39.107` (Tailscale IP) |
 | `SERVER_USER` | `deploy` |
 | `SERVER_SSH_KEY` | Contents of the private `aman_deploy` key |
-| `SERVER_PORT` | `22` (optional) |
+| `SERVER_PORT` | `22` |
+| `TS_OAUTH_CLIENT_ID` | Tailscale OAuth client ID (scope `auth_keys` write, tag `tag:ci`) |
+| `TS_OAUTH_SECRET` | Tailscale OAuth client secret |
 
-`GITHUB_TOKEN` is automatic and pushes to `ghcr.io/amanmahato2579/menu-saas`. Set the GHCR package to **private** after the first push.
+**Tailscale ACL** (`https://login.tailscale.com/admin/acls/file`):
+```jsonc
+"tagOwners": { "tag:ci": ["autogroup:admin"] },
+"grants": [ ..., { "src": ["tag:ci"], "dst": ["100.66.39.107"], "ip": ["tcp:22"] } ]
+```
+**CI step** (in `deploy` job, before SSH):
+```yaml
+- name: Connect to Tailscale
+  uses: tailscale/github-action@v4
+  with:
+    oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+    oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+    tags: tag:ci
+    ping: ${{ secrets.SERVER_HOST }}
+```
+
+`GITHUB_TOKEN` is automatic and pushes to `ghcr.io/amanmahato2579/menu-saas`. Private package visibility can be set in GHCR.
 
 ### 3.3 Generate secrets and write the server `.env`
 On your Mac or the server:
@@ -292,9 +343,9 @@ npx web-push generate-vapid-keys   # ONLY if you do not already have VAPID keys
 ```
 On the server, create `/srv/menu-saas/.env` (`chmod 600`):
 ```dotenv
-# Database: keep the current Supabase URLs, or switch to the local Postgres profile (see 3.5)
-DATABASE_URL=postgresql://...pooler...
-DIRECT_URL=postgresql://...direct...
+# Database: keep the current Supabase URLs (see 3.4)
+DATABASE_URL=postgresql://postgres.yqwuswzrgatbkfymgejl:%40man.45.12345@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres
+DIRECT_URL=postgresql://postgres:%40man.45.12345@db.yqwuswzrgatbkfymgejl.supabase.co:5432/postgres  # ignored by deploy script
 
 AUTH_SECRET=<openssl rand -base64 32>
 TRUST_PROXY=true
@@ -302,10 +353,10 @@ REDIS_URL=redis://redis:6379/0
 CRON_SECRET=<openssl rand -base64 32>
 
 VAPID_PRIVATE_KEY=<existing production private key>
-VAPID_SUBJECT=mailto:admin@yourdomain.com
+VAPID_SUBJECT=mailto:admin@qveyra.com
 
 # Optional: Google reviewer OAuth. Update the callback URL at Google Cloud Console to:
-#   https://menu.yourdomain.com/api/reviews/google/callback
+#   https://menu.qveyra.com/api/reviews/google/callback
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
 NEXT_PUBLIC_GOOGLE_REVIEW_URL=
@@ -324,29 +375,22 @@ chmod 600 /srv/menu-saas/deploy.env
 ```
 `deploy.env` is rewritten by CI on every deploy.
 
-### 3.4 Database choice
-- **Recommended (least risk): keep Supabase.** Set `DATABASE_URL` (pooler) and `DIRECT_URL` (direct) in `/srv/menu-saas/.env` to the same production DB currently used on Vercel. No data migration needed at all. Take a Supabase backup/snapshot before the first migration run on the new server.
+### 3.4 Database choice ✅ (Supabase kept)
+- **Supabase is active.** `DATABASE_URL` uses the transaction pooler (`:6543`, IPv4). `db.*.supabase.co:5432` is IPv6-only and unreliable from Docker bridges, so `scripts/deploy-server.sh` derives `DIRECT_URL` from `DATABASE_URL` by swapping `:6543/` → `:5432/` (Supabase's **IPv4 session pooler**) and passes it via `docker compose run -e DIRECT_URL=...`. Migrations succeeded with "No pending migrations to apply."
 - **Optional: move Postgres onto Aman's server.** Start the `local-db` profile once (`docker compose --profile local-db up -d postgres`), import a `pg_dump` from Supabase, and set both URLs to `postgresql://postgres:<password>@127.0.0.1:5432/menu_saas` (from inside Docker use the service name `postgres:5432` if the app joins that network — note the profile keeps Postgres bound to `127.0.0.1` on the host, so first decide whether to add the app to the same Compose network or use a managed DB). **Do this only after rehearsing on a copy** — Supabase is safer for a home server.
 
-### 3.5 Rehome the Vercel cron
-`vercel.json` schedules `GET /api/cron/daily-reset` at `15 19 * * *`; that stops working off Vercel. Create `/srv/menu-saas/run-daily-reset.sh`:
-```bash
-#!/usr/bin/env bash
-set -euo pipefail
-set -a
-# shellcheck disable=SC1091
-source /srv/menu-saas/.env
-set +a
-curl -fsS -H "Authorization: Bearer ${CRON_SECRET}" \
-  "https://menu.yourdomain.com/api/cron/daily-reset"
-```
-```bash
-chmod +x /srv/menu-saas/run-daily-reset.sh
-(crontab -l 2>/dev/null; echo '15 19 * * * /srv/menu-saas/run-daily-reset.sh') | crontab -
-```
+### 3.5 Rehome the Vercel cron ✅
+`vercel.json` schedules `GET /api/cron/daily-reset` at `15 19 * * *`. Installed on the server at the same UTC time:
+- `/srv/menu-saas/run-daily-reset.sh` (owned `deploy:deploy`, mode `750`) sources `.env` and calls `https://menu.qveyra.com/api/cron/daily-reset` with `Authorization: Bearer ${CRON_SECRET}`.
+- Verified manually: `{"ok":true,"result":{"staleSessionsClosed":0,"oldSessionsDeleted":18,"ordersDeleted":27,"notificationsDeleted":77,"bookingsDeleted":0}}`.
+- Crontab (`CRON_TZ=UTC`):
+  ```
+  15 19 * * * /srv/menu-saas/run-daily-reset.sh >> /srv/menu-saas/cron.log 2>&1
+  ```
+- ✅ Vercel cron disabled on `2026-12-27T14:05Z` via Project → Observability → Schedules → **Cron Jobs → Disable Cron Jobs** (API `crons.disabledAt` confirmed), so the job no longer runs twice.
 
-### 3.6 Deploy procedure (menu-saas)
-1. Push to `dev` → automatic build + deploy; push to `main` → build + wait for approval in `home-server`.
+### 3.6 Deploy procedure (menu-saas) ✅
+1. Push to `dev` → automatic build + deploy; push to `main` → automatic build + deploy (no required reviewers configured on `home-server` yet — add them if you want manual approval).
 2. On the server, watch:
    ```bash
    cd /srv/menu-saas
@@ -354,7 +398,7 @@ chmod +x /srv/menu-saas/run-daily-reset.sh
    curl -fsS http://127.0.0.1:3000/api/health
    ```
    Expect `{"ok":true,"service":"menu-saas","db":"up",...}`.
-3. Test through the public domain: `curl -fsS https://menu.yourdomain.com/api/health`, then log in, check a `/r/[slug]` public page, a table QR code, and an order.
+3. Test through the public domain: `curl -fsS https://menu.qveyra.com/api/health`, then log in, check a `/r/[slug]` public page, a table QR code, and an order.
 4. **Rollback:**
    ```bash
    cd /srv/menu-saas
@@ -366,11 +410,11 @@ chmod +x /srv/menu-saas/run-daily-reset.sh
 
 ---
 
-## 4. App 2 — TrackIt (new Dockerfiles + CI/CD)
+## 4. App 2 — TrackIt (new Dockerfiles + CI/CD) ✅
 
-TrackIt currently has **no Dockerfile, no production Compose, and no GitHub Actions**. It is a Turborepo monorepo with two deployable apps and a shared `@trackit/types` package that must be built first.
+TrackIt is a Turborepo monorepo with two deployable apps and a shared `@trackit/types` package that must be built first. All deployment files were added on branch `dev` (`6fbb269`) in `aarogyaojha/TrackIt`; `main` stays untouched until final cutover. Build `52114833313` pushed `sha-6fbb269` to GHCR and deployed successfully.
 
-### 4.1 Code changes required in the TrackIt repo
+### 4.1 Code changes required in the TrackIt repo ✅
 
 **1. Enable standalone output in `apps/web/next.config.ts`** (keep all existing security headers):
 ```ts
@@ -514,13 +558,15 @@ jobs:
 ```
 > Note: `apps/web/package.json` does not declare `jest`/`@swc/jest`/`@types/jest` directly (they are hoisted from `apps/api`), and `turbo.json`'s `dev` lacks `dependsOn: ["^build"]`. Always run `npm run build --workspace=@trackit/types` before building either app.
 
-### 4.2 GitHub configuration for `TrackIt`
-**Settings → Environments:** `home-server-dev` (no reviewers) and `home-server` (required reviewers on `main`).
+### 4.2 GitHub configuration for `TrackIt` ✅
+**Auth:** `Nobel-hub` was granted collaborator (write) access to `aarogyaojha/TrackIt`; its GitHub CLI token was refreshed with the `workflow` scope (`gh auth refresh --user Nobel-hub --scopes workflow`) to push `.github/workflows/*`.
+
+**Settings → Environments:** `home-server-dev` and `home-server` (auto-created on first run; required reviewers on `main` not configured — admin rights needed).
 
 **Variables:**
 | Variable | Value |
 |---|---|
-| `NEXT_PUBLIC_API_URL` | `https://trackit.yourdomain.com` (same-origin; baked into web bundle) |
+| `NEXT_PUBLIC_API_URL` | `https://trackit.qveyra.com` (same-origin; baked into web bundle) |
 | `GHCR_OWNER` | `aarogyaojha` (or your GHCR namespace) |
 | `SERVER_APP_DIR` | `/srv/trackit` |
 
@@ -634,9 +680,9 @@ jobs:
             printf 'GHCR_OWNER=%s\nAPI_TAG=%s\nWEB_TAG=%s\n' "$GHCR_OWNER" "$API_TAG" "$WEB_TAG" > deploy.env
             bash ./deploy-trackit.sh
 ```
-> Check `uname -m` on Aman's server first. If it is `x86_64`, set `platforms: linux/amd64` to halve build time. If `aarch64`, include `linux/arm64` (or use multi-arch as shown).
+> **Actual workflow (`dev` branch):** based on menu-saas learnings — `platforms: linux/amd64`, `actions/checkout@v4` in `deploy`, `tailscale/github-action@v4` (`tag:ci`, `ping: $SERVER_HOST`), and base64-over-SSH delivery of `scripts/deploy-trackit.sh` (instead of `appleboy/scp-action`, whose container failed on menu-saas). `deploy` runs when `build-push` succeeds **or is skipped**, so `workflow_dispatch` with manual `api_tag`/`web_tag` works. Secrets set: `SERVER_HOST=100.66.39.107`, `SERVER_USER=deploy`, `SERVER_PORT=22`, `SERVER_SSH_KEY`, `TS_OAUTH_CLIENT_ID`, `TS_OAUTH_SECRET`; variables: `NEXT_PUBLIC_API_URL=https://trackit.qveyra.com`, `GHCR_OWNER=aarogyaojha`, `SERVER_APP_DIR=/srv/trackit`.
 
-### 4.3 Server Compose file for TrackIt
+### 4.3 Server Compose file for TrackIt ✅
 Create `/srv/trackit/docker-compose.yml`:
 ```yaml
 services:
@@ -716,23 +762,8 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  # One-off seeding helper (full dev deps incl. ts-node); never started by default.
-  # Builds the builder stage from the repo checked out on the server once — this
-  # is a ONE-TIME bootstrap exception; regular deploys never build on the server.
-  tools:
-    build:
-      context: /srv/trackit-repo
-      dockerfile: Dockerfile.api
-      target: builder
-    profiles: ["tools"]
-    env_file:
-      - api.env
-    entrypoint: ["npm", "run"]
-    depends_on:
-      mongo-init:
-        condition: service_completed_successfully
 ```
-> Before running `tools`, check out the TrackIt repo once on the server at `/srv/trackit-repo` (or adjust `context` to that path). It is used only for the one-time superadmin seed and any manual `backfill:workflows`; regular deploys pull GHCR images only.
+> **Actual server Compose:** the `tools` build service was **not needed** — `nest build` compiles `src/scripts/seed-superadmin.ts` into `apps/api/dist/scripts/seed-superadmin.js` in the GHCR API image, so seeding runs directly with `docker run` on `trackit_default` (see §4.6). No repo checkout or `docker build` on the server.
 
 ### 4.4 TrackIt API secrets (`/srv/trackit/api.env`, chmod 600)
 ```dotenv
@@ -740,7 +771,7 @@ NODE_ENV=production
 PORT=4000
 MONGODB_URI=mongodb://mongo:27017/trackit?replicaSet=rs0
 # Must equal the exact public web origin — used for BOTH CORS and QR URLs.
-CORS_ORIGIN=https://trackit.yourdomain.com
+CORS_ORIGIN=https://trackit.qveyra.com
 
 # Generate each with `openssl rand -base64 48` (min 32 chars in production, must differ)
 JWT_ACCESS_SECRET=<random-48-chars>
@@ -751,15 +782,15 @@ JWT_REFRESH_EXPIRES_IN=7d
 # Email: Resend (recommended for production) OR Gmail SMTP (dev/pilots only)
 EMAIL_PROVIDER=resend
 RESEND_API_KEY=re_...
-EMAIL_FROM_ADDRESS=noreply@yourdomain.com
+EMAIL_FROM_ADDRESS=noreply@qveyra.com
 EMAIL_FROM_NAME=TrackIt
-# EMAIL_REPLY_TO=support@yourdomain.com
+# EMAIL_REPLY_TO=support@qveyra.com
 ```
 If you use Gmail SMTP instead: set `EMAIL_PROVIDER=smtp`, `SMTP_USER`, `SMTP_PASS` (16-char App Password), and `EMAIL_FROM="TrackIt <your-gmail@gmail.com>"` — all three are **required** by `apps/api/src/config/env.validation.ts`. Gmail's 500/day limit makes it unsuitable for production.
 
 > Do **not** set `SUPERADMIN_EMAIL`/`SUPERADMIN_PASSWORD` permanently in `api.env`; pass them only for the one-time seed command and unset afterwards.
 
-### 4.5 Deploy script (`/srv/trackit/deploy-trackit.sh`)
+### 4.5 Deploy script (`scripts/deploy-trackit.sh` in repo → delivered to `/srv/trackit/deploy-trackit.sh` by CI) ✅
 ```bash
 #!/usr/bin/env bash
 # Pull GHCR images and replace running TrackIt containers.
@@ -767,15 +798,18 @@ set -euo pipefail
 APP_DIR="${APP_DIR:-/srv/trackit}"
 cd "$APP_DIR"
 
-for f in .env api.env docker-compose.yml; do
+for f in api.env deploy.env docker-compose.yml; do
   [[ -f "$f" ]] || { echo "Missing $APP_DIR/$f" >&2; exit 1; }
 done
 set -a
 # shellcheck disable=SC1091
-source .env
+source api.env
+# shellcheck disable=SC1091
+source deploy.env
 set +a
-: "${API_TAG:?API_TAG required}"
-: "${WEB_TAG:?WEB_TAG required}"
+: "${API_TAG:?API_TAG must be set in deploy.env}"
+: "${WEB_TAG:?WEB_TAG must be set in deploy.env}"
+: "${GHCR_OWNER:?GHCR_OWNER must be set in deploy.env}"
 
 docker compose config --quiet
 docker compose pull api web
@@ -801,27 +835,25 @@ printf 'GHCR_OWNER=aarogyaojha\nAPI_TAG=sha-local\nWEB_TAG=sha-local\n' > /srv/t
 chmod 600 /srv/trackit/deploy.env
 ```
 
-### 4.6 One-time TrackIt bootstrap
+### 4.6 One-time TrackIt bootstrap ✅
 ```bash
-cd /srv/trackit
-set -a; source .env; set +a
+# 1. Start MongoDB + rs0 init (server)
+sudo -u deploy docker compose -f /srv/trackit/docker-compose.yml up -d mongo mongo-init
 
-# 1. Start MongoDB replica set
-docker compose up -d mongo
-docker compose run --rm mongo-init
-docker compose exec mongo mongosh --quiet --eval 'rs.status().ok'   # expect 1
+# 2. Deploy API + web via CI (build 52114833313, sha-6fbb269)
 
-# 2. Seed the superadmin (pass credentials just for this command)
-SUPERADMIN_EMAIL='admin@yourdomain.com' SUPERADMIN_PASSWORD='<strong-password>' \
-  docker compose --profile tools run --rm tools seed:superadmin --workspace=api
-
-# 3. Start API and web
-docker compose up -d api web
+# 3. Seed superadmin using the compiled script inside the GHCR API image
+sudo -u deploy docker run --rm --network trackit_default \
+  --env-file /srv/trackit/api.env \
+  -e SUPERADMIN_EMAIL='admin@qveyra.com' \
+  -e SUPERADMIN_PASSWORD='<strong-password>' \
+  --entrypoint node \
+  ghcr.io/aarogyaojha/trackit-api:sha-6fbb269 \
+  apps/api/dist/scripts/seed-superadmin.js
 
 # 4. Smoke check
-curl -fsS http://127.0.0.1:4000/health
-curl -fsS http://127.0.0.1:4000/api/v1/platform-settings/public
-curl -fsS -I http://127.0.0.1:3001/
+curl -fsS https://trackit.qveyra.com/health
+curl -fsS -I https://trackit.qveyra.com/
 ```
 Optional demo data (only for a test environment, **never** on production):
 `docker compose --profile tools run --rm tools seed:users --workspace=api`, `seed:tickets`, `seed:analytics` (the last requires `ANALYTICS_SEED_DB_ALLOWLIST` and `--confirm`).
@@ -842,13 +874,13 @@ No Prisma-style migrations exist: Mongoose schemas are code-defined, and `backfi
 ## 5. Cutover from Vercel (do this last)
 
 For **both** apps, in order:
-1. Deploy on Aman's server and verify locally (`curl -H 'Host: menu.yourdomain.com' http://127.0.0.1:8080/...`), then verify through the tunnel/domain from a phone on mobile data.
+1. Deploy on Aman's server and verify locally (`curl -H 'Host: menu.qveyra.com' http://127.0.0.1:18080/...`), then verify through the tunnel/domain from a phone on mobile data.
 2. **Data:**
    - `menu-saas`: Supabase Postgres is external, so both Vercel and the server already point to the same DB; no import needed. If moving Postgres to the server, do a rehearsed `pg_dump`/restore first.
-   - `TrackIt`: if the current Vercel deployment uses a different Mongo database (e.g. MongoDB Atlas), migrate it once with `mongodump --uri="<source-uri>" --out=/tmp/trackit-dump` and `mongorestore --uri="mongodb://mongo:27017/trackit?replicaSet=rs0" /tmp/trackit-dump/trackit` from a container on the `trackit` network (temporarily expose Mongo to `127.0.0.1:27017` or run `mongorestore` inside the `mongo` container). Verify `rs.status()` and document counts before cutover.
-3. **DNS cutover:** point `menu.yourdomain.com` and `trackit.yourdomain.com` to the tunnel/public IP. Keep Vercel running for a short soak period; you can set Vercel's domain to redirect to the new domain so old links/QRs don't die.
-4. **Disable Vercel crons and auto-deploys** only after confirming the server cron works (menu-saas `run-daily-reset.sh`) — otherwise the daily reset runs twice.
-5. **Update external integrations:** Google OAuth callback URL (`https://menu.yourdomain.com/api/reviews/google/callback`), email `EMAIL_FROM`/`EMAIL_REPLY_TO` domain, `VAPID_SUBJECT`, and any `NEXT_PUBLIC_GOOGLE_REVIEW_URL`.
+   - `TrackIt`: ✅ **Fresh DB approved by the TrackIt owner** — no migration from Aarogya's Vercel (`aarogyaojhas-projects/track-it-web`) needed. (Reference if ever needed: `mongodump --uri="<source-uri>" --out=/tmp/trackit-dump` + `mongorestore --uri="mongodb://mongo:27017/trackit?replicaSet=rs0" /tmp/trackit-dump/trackit`.)
+3. **DNS cutover:** point `menu.qveyra.com` and `trackit.qveyra.com` to the tunnel/public IP. Keep Vercel running for a short soak period; you can set Vercel's domain to redirect to the new domain so old links/QRs don't die.
+4. ✅ **Vercel cron disabled** (`aman-mahatos-projects/menu-saas`, `2026-12-27T14:05Z`, persists across deploys/rollbacks); auto-deploys still enabled (optional to disconnect). No custom domains on Vercel, so no DNS/redirect cleanup needed.
+5. **Update external integrations:** Google OAuth callback URL (`https://menu.qveyra.com/api/reviews/google/callback`), email `EMAIL_FROM`/`EMAIL_REPLY_TO` domain, `VAPID_SUBJECT`, and any `NEXT_PUBLIC_GOOGLE_REVIEW_URL`.
 6. **Regenerate QR codes** created before cutover if they contain Vercel URLs (table QRs in menu-saas; counter/ticket QRs in TrackIt).
 
 ---
@@ -856,11 +888,9 @@ For **both** apps, in order:
 ## 6. Backups, security, and operations
 
 - **Daily Postgres backup (menu-saas)** — if using local Postgres, run `node scripts/backup-db.mjs` from the repo with `PG_PASSWORD` etc., or `pg_dump` via cron; copy dumps off the server (e.g. encrypted to cloud storage). If using Supabase, use its scheduled backups/exports.
-- **Daily Mongo backup (TrackIt)** — cron on the server:
-  ```bash
-  docker exec trackit-mongo mongodump --quiet --uri="mongodb://127.0.0.1:27017/trackit?replicaSet=rs0&directConnection=true" --out=/tmp/trackit-backup-$(date +%F)
-  ```
-  Then archive to `/srv/backups` and copy off-server. Periodically test `mongorestore` into a disposable DB.
+- **Daily Mongo backup (TrackIt) ✅** — `/srv/trackit/backup-mongo.sh` (owned `deploy:deploy`, mode `750`, starts with `cd /srv/trackit`) runs `mongodump` inside `trackit-mongo`, `docker cp`s it to `/srv/trackit/backups`, tars it, and deletes archives older than 14 days. Tested OK (2.0K `.tar.gz`). Scheduled in **`deploy`'s crontab** at `30 18 * * *` (`CRON_TZ=UTC`).
+  > Both cron jobs (daily reset at `15 19 * * *` and Mongo backup at `30 18 * * *`, `CRON_TZ=UTC`) live in **`deploy`'s crontab** — the earlier daily-reset entry in `amanserver`'s crontab was removed because the script is `750 deploy:deploy` and would have failed as `amanserver`.
+  > TODO: copy backups off-server (e.g. encrypted to cloud storage) and periodically test `mongorestore` into a disposable DB.
 - **Back up before every migration/recovery**, and keep at least 14 daily copies.
 - **Secrets hygiene:** all `*.env` files `chmod 600`, no secrets in git, rotate the GHCR read-only PAT and SSH keys periodically.
 - **Network:** UFW default deny incoming; only SSH (and 80/443 for Option B); never expose `3000`, `3001`, `4000`, `27017`, `5432`, `6379`.
@@ -875,12 +905,12 @@ For **both** apps, in order:
 |---|---|---|
 | `tailscale status` shows `amanserver-1` offline | Server powered off / Tailscale down | Start server, `sudo systemctl restart tailscaled`, re-check status |
 | GHCR pull `401 unauthorized` on server for TrackIt images | PAT lacks `read:packages` for `aarogyaojha` namespace | Use a token with access to both namespaces, or make packages public; re-run `docker login ghcr.io` |
-| `next/font` or client fetches fail on TrackIt | `NEXT_PUBLIC_API_URL` baked at build time | Set it to `https://trackit.yourdomain.com` as a GitHub **variable**, then rebuild (never a mutable runtime env) |
-| TrackIt refresh cookie not sent / 401 loops | Cross-origin cookie blocked | Keep `/api/v1` proxied on the same host via nginx, set `CORS_ORIGIN=https://trackit.yourdomain.com` (no trailing slash) |
+| `next/font` or client fetches fail on TrackIt | `NEXT_PUBLIC_API_URL` baked at build time | Set it to `https://trackit.qveyra.com` as a GitHub **variable**, then rebuild (never a mutable runtime env) |
+| TrackIt refresh cookie not sent / 401 loops | Cross-origin cookie blocked | Keep `/api/v1` proxied on the same host via nginx, set `CORS_ORIGIN=https://trackit.qveyra.com` (no trailing slash) |
 | TrackIt `registerOrganization` transaction error | Mongo replica set misconfigured | Check `rs.status()`; replica member host must be `mongo:27017` and `MONGODB_URI` must include `?replicaSet=rs0` |
 | `bcrypt` / Prisma native engine errors in container | Architecture mismatch (ARM64 server vs amd64 image) | Run `uname -m`; build multi-arch (`linux/amd64,linux/arm64`), add `binaryTargets` to `prisma/schema.prisma` if needed |
 | TrackIt `Dockerfile.web` fails `test -f .../apps/web/server.js` | `outputFileTracingRoot` not set | Set it to repo root in `apps/web/next.config.ts` and inspect `apps/web/.next/standalone` after a build |
-| menu-saas QR links point to Vercel | `NEXT_PUBLIC_APP_URL` still old | Set repo variable to `https://menu.yourdomain.com`, rebuild, regenerate stored QR codes |
+| menu-saas QR links point to Vercel | `NEXT_PUBLIC_APP_URL` still old | Set repo variable to `https://menu.qveyra.com`, rebuild, regenerate stored QR codes |
 | menu-saas rate-limit sees proxy IP for everyone | `TRUST_PROXY` missing | Set `TRUST_PROXY=true` in `/srv/menu-saas/.env` and ensure nginx sets `X-Forwarded-For` |
 | `prisma migrate deploy` fails | Schema drift in target DB | Stop; take backup; reconcile explicitly. **Never** use `db push` or `migrate resolve` to bypass |
 | `apps/api/package.json` `"deploy": "nest deploy"` | Unused legacy script | Ignore; deploys go through GHCR + Compose |
@@ -888,13 +918,20 @@ For **both** apps, in order:
 
 ---
 
-## 8. Execution order (quick checklist)
+## 8. Execution order (quick checklist) — updated 2026-12-26
 
-1. [ ] Bring `amanserver-1` online; confirm `tailscale status` and SSH key access.
-2. [ ] Buy `yourdomain.com`; choose Cloudflare Tunnel (recommended) or direct port forward.
-3. [ ] Ubuntu prep: deploy user, Docker, nginx, UFW, swap, GHCR login.
-4. [ ] menu-saas: set GitHub vars/secrets + environments; write `/srv/menu-saas/.env` and `deploy.env`; copy Compose + deploy script; set up cron.
-5. [ ] TrackIt: add `Dockerfile.api`, `Dockerfile.web`, `.dockerignore`, `output: 'standalone'`, `ci.yml`, `deploy.yml` to the repo; set GitHub vars/secrets + environments; write `/srv/trackit/docker-compose.yml`, `api.env`, `deploy.env`, `deploy-trackit.sh`.
-6. [ ] Bootstrap Mongo replica set + seed superadmin; start both stacks; verify local health endpoints.
-7. [ ] Point DNS/public tunnel at nginx; verify HTTPS from a phone on mobile data.
-8. [ ] Migrate any data still on Vercel's DBs; disable Vercel crons and deployments; regenerate old QR codes.
+1. [x] Bring `amanserver-1` online; set up `deploy` user, SSH key access, and Tailscale CI access (`100.66.39.107`, `tag:ci`).
+2. [x] Buy `qveyra.com`; Cloudflare Tunnel `aman-server` (`d84022d2-…`), CNAMEs `menu`/`trackit`, SSL **Flexible**.
+3. [x] Ubuntu prep: Docker + Compose, nginx on `18080`, UFW, GHCR login as `deploy`. (Swap file unverified.)
+4. [x] menu-saas CI/CD: GitHub vars/secrets + environments, `/srv/menu-saas/.env` & `deploy.env`, Compose + deploy script, fixed lint/Tailscale/GHCR/Prisma issues, **live at `https://menu.qveyra.com/api/health` → 200 `db: up`**.
+5. [x] **menu-saas daily-reset cron** (`/srv/menu-saas/run-daily-reset.sh` + `CRON_TZ=UTC`, `15 19 * * *`) — §3.5; tested OK.
+6. [x] **TrackIt repo** (branch `dev`, `6fbb269`): `Dockerfile.api`, `Dockerfile.web`, `.dockerignore`, `output: 'standalone'`, `ci.yml`, `deploy.yml`, `scripts/deploy-trackit.sh`; GH vars/secrets + Tailscale CI configured.
+7. [x] **TrackIt server**: `/srv/trackit/docker-compose.yml`, `api.env`, `deploy.env`; Mongo `rs0`, superadmin seeded; `https://trackit.qveyra.com/health` → 200, `/` → 200.
+8. [x] **Vercel cutover + mobile-data check**: both domains passed on mobile data; `menu-saas` Vercel cron disabled (`disabledAt` set), no Vercel custom domains; TrackIt's Vercel data not needed (fresh DB approved by owner).
+9. [x] **Cron + backups**: menu-saas daily reset (`15 19 UTC`) and TrackIt Mongo dump (`30 18 UTC`, 14-day retention), both in `deploy`'s crontab.
+10. [x] **TrackIt `dev` → `main`**: PR #1 merged; production deploy from `main` active.
+11. [x] **TrackIt data decision**: TrackIt owner approved a fresh Mongo DB — no migration from his Vercel deployment.
+12. [ ] **Future changes / optional (kept in plan)**: real `RESEND_API_KEY`, off-server backup copy, required reviewers on `home-server`, disconnect Vercel auto-deploys.
+    - QR check: menu-saas QR URLs are **generated in the browser** from `window.location.origin` + `qrToken` (`src/app/admin/tables/TablesClient.tsx`, `src/components/admin/TablesClient.tsx`), **not stored in Postgres**. So there's nothing to regenerate in the DB; only already-printed/downloaded QR posters from the Vercel era would still point to the old domain — re-download them from `https://menu.qveyra.com/admin/tables` (same `qrToken`s). TrackIt has no pre-existing data on the new Mongo.
+
+**Everything in the migration plan is done; item 12 is kept as future optional improvements.**
