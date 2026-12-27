@@ -691,7 +691,6 @@ export default function BookingServicesClient({
               {expanded[type] && (
                 <CardContent className="p-0 border-t divide-y">
                   {items.map((s) => {
-                    const canDelete = !s._count || s._count.bookings === 0;
                     const planCount = (s.plans ?? []).filter((p) => p.isActive).length;
                     const detailHref = `${basePath}/services/${s.id}`;
                     const bookingCount = s._count?.bookings ?? 0;
@@ -767,9 +766,9 @@ export default function BookingServicesClient({
                           <button
                             type="button"
                             onClick={() => remove(s)}
-                            disabled={!canDelete || deletingId === s.id}
+                            disabled={deletingId === s.id}
                             className="p-1.5 rounded-md hover:bg-[#FEE2E2] text-muted-foreground hover:text-[#DC2626] transition-colors disabled:opacity-40"
-                            title={canDelete ? t(language, "Delete service", "सेवा मेट्नुहोस्") : t(language, "Has bookings — hide instead", "बुकिङ इतिहास छ — लुकाउनुहोस्")}
+                            title={t(language, "Delete service (blocked only while it has active bookings)", "सेवा मेट्नुहोस् (सक्रिय बुकिङ भए मात्र रोकिन्छ)")}
                           >
                             {deletingId === s.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
                           </button>

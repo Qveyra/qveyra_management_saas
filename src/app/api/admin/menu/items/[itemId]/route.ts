@@ -166,25 +166,38 @@ export async function DELETE(
   const existing = await prisma.menuItem.findFirst({ where: { id: itemId, restaurantId } });
   if (!existing) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-  // OrderItem.menuItemId is a RESTRICT foreign key (order history must survive
-  // menu changes). Check before deleting so we return a helpful 400 instead of
-  // an opaque 500 from Postgres.
-  const linkedOrders = await prisma.orderItem.count({
-    where: { OR: [{ menuItemId: itemId }, { menuItemVariant: { menuItemId: itemId } }] },
+  // Only items in active use are protected: running orders still reference the
+  // item. Past order history is preserved via OrderItem.menuItemName snapshots
+  // and a SET NULL foreign key, so unused items can be deleted even after they
+  // were ordered in the past.
+  const activeOrderItems = await prisma.orderItem.count({
+    where: {
+      OR: [{ menuItemId: itemId }, { menuItemVariant: { menuItemId: itemId } }],
+      status: { not: "CANCELLED" },
+      order: { status: { in: ["PENDING", "ACCEPTED", "PREPARING", "READY"] } },
+    },
   });
-  if (linkedOrders > 0) {
+  if (activeOrderItems > 0) {
     return NextResponse.json(
-      { error: "This item has order history. Mark it unavailable instead of deleting it." },
+      { error: "This item is currently in use on an open order. Mark it unavailable instead of deleting it." },
       { status: 400 }
     );
   }
 
   try {
-    await prisma.menuItem.delete({ where: { id: itemId } });
+    await prisma.$transaction(async (tx) => {
+      // Detach historical order lines before deleting; their name/price snapshots
+      // remain intact for reporting and bills.
+      await tx.orderItem.updateMany({
+        where: { OR: [{ menuItemId: itemId }, { menuItemVariant: { menuItemId: itemId } }] },
+        data: { menuItemId: null },
+      });
+      await tx.menuItem.delete({ where: { id: itemId } });
+    });
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") {
       return NextResponse.json(
-        { error: "This item has order history. Mark it unavailable instead of deleting it." },
+        { error: "This item is currently in use on an open order. Mark it unavailable instead of deleting it." },
         { status: 400 }
       );
     }

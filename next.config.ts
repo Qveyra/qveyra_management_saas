@@ -1,4 +1,4 @@
-import type { NextConfig } from "next";
+﻿import type { NextConfig } from "next";
 
 const isProduction = process.env.NODE_ENV === "production";
 
@@ -42,6 +42,16 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  compress: true,
+  images: {
+    formats: ["image/avif", "image/webp"],
+    deviceSizes: [360, 640, 768, 1024, 1280],
+    imageSizes: [32, 64, 96, 128, 256],
+    remotePatterns: [
+      { protocol: "https", hostname: "**" },
+      { protocol: "http", hostname: "**" },
+    ],
+  },
   // Allow phones on the LAN and temporary tunnels (ngrok/localtunnel) to load
   // dev assets. Without this, Next blocks cross-origin dev requests and pages
   // opened from a phone never hydrate, so buttons like "Book" do nothing.
@@ -62,6 +72,12 @@ const nextConfig: NextConfig = {
       {
         source: "/:path*",
         headers: securityHeaders,
+      },
+      {
+        source: "/uploads/:path*",
+        headers: [
+          { key: "Cache-Control", value: "public, max-age=31536000, immutable" },
+        ],
       },
     ];
   },

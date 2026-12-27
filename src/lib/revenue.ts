@@ -272,6 +272,7 @@ export async function getRevenueSummary(
           select: {
             contactName: true,
             planName: true,
+            serviceName: true,
             service: { select: { name: true } },
           },
         },
@@ -319,7 +320,7 @@ export async function getRevenueSummary(
       if (payment.type === "BOOKING") {
         const b = payment.booking;
         detail = b
-          ? `${b.service.name}${b.planName ? ` · ${b.planName}` : ""} · ${b.contactName}`
+          ? `${b.service?.name ?? b.serviceName ?? "Service"}${b.planName ? ` · ${b.planName}` : ""} · ${b.contactName}`
           : "Booking";
       } else {
         const s = payment.tableSession;

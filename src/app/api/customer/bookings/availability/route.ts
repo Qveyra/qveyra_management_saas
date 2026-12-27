@@ -83,8 +83,11 @@ export async function GET(req: Request) {
     select: { id: true, isBookable: true },
   });
   if (!service) return NextResponse.json({ error: "Service not found" }, { status: 404 });
-  if (!service.isBookable) return NextResponse.json({ slots: [], readOnly: true });
+  if (!service.isBookable) {
+    return NextResponse.json({ slots: [], summary: null, readOnly: true });
+  }
 
-  const slots = await getBookableSlots(serviceId, restaurantId, date);
-  return NextResponse.json({ slots });
+  const availability = await getBookableSlots(serviceId, restaurantId, date);
+  if (!availability) return NextResponse.json({ error: "Service not found" }, { status: 404 });
+  return NextResponse.json(availability);
 }

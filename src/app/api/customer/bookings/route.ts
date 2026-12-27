@@ -1,10 +1,10 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { createBooking, checkBookingTimeAvailable, getCustomerBookings } from "@/lib/db";
 import { getEffectiveAccess, canBook } from "@/lib/plans";
 import { apiError, handleRouteError, readJson } from "@/lib/api";
-import { clientIp, rateLimit } from "@/lib/rate-limit";
+import { clientIp, rateLimitAsync } from "@/lib/rate-limit";
 import { newRequestId } from "@/lib/logger";
 
 const createSchema = z.object({
@@ -24,7 +24,7 @@ const createSchema = z.object({
 export async function POST(req: Request) {
   const requestId = newRequestId();
   try {
-    if (!rateLimit(`booking:${clientIp(req)}`, 6, 60_000)) {
+    if (!(await rateLimitAsync(`booking:${clientIp(req)}`, 6, 60_000))) {
       return apiError("Too many booking attempts. Try again in a minute.", 429, { requestId });
     }
 
@@ -76,6 +76,7 @@ export async function POST(req: Request) {
         bookingDate,
         startMinutes,
         durationMinutes,
+        guests,
       });
       if (!timeCheck.ok) {
         return apiError(timeCheck.error, 409, { requestId });
@@ -106,7 +107,7 @@ export async function GET(req: Request) {
   const requestId = newRequestId();
   try {
     // Phone lookups are enumerable; throttle them per source IP.
-    if (!rateLimit(`booking-lookup:${clientIp(req)}`, 20, 60_000)) {
+    if (!(await rateLimitAsync(`booking-lookup:${clientIp(req)}`, 20, 60_000))) {
       return apiError("Too many lookups. Try again in a minute.", 429, { requestId });
     }
 

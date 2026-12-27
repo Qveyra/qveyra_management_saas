@@ -4,10 +4,13 @@ import * as React from "react";
 import { useRouter } from "next/navigation";
 import { t, orderStatusLabel } from "@/lib/i18n";
 import { formatCurrency } from "@/lib/utils";
+import { bookingElapsedMinutes, bookingServiceName } from "@/lib/booking-time";
+import { computeSlotOccupancy, type OccupancyServiceConfig } from "@/lib/booking-occupancy";
+import { quoteEarlyFinishDiscount } from "@/lib/booking-pricing";
 import { useToast } from "@/components/ui/toast";
 import StatusChip from "@/components/admin/StatusChip";
 import { downloadCsv, todayStamp } from "@/lib/csv";
-import { Loader2, Phone, Users, Clock, StickyNote, Check, X, Trash2, CheckCheck, CalendarDays, Download } from "lucide-react";
+import { Loader2, Phone, Users, Clock, StickyNote, Check, X, Trash2, CheckCheck, CalendarDays, Download, Receipt } from "lucide-react";
 
 interface BookingService {
   name: string;
@@ -28,10 +31,21 @@ interface Booking {
   planId: string | null;
   planName: string | null;
   amount: string | null;
-  service: BookingService;
+  chargedAmount?: string | null;
+  discountAmount?: string | null;
+  discountPercent?: string | null;
+  serviceId?: string | null;
+  service?: BookingService | null;
+  serviceName?: string | null;
 }
 
 type ViewMode = "date" | "awaiting-payment";
+
+export interface AdminOccupancyService extends OccupancyServiceConfig {
+  id: string;
+  name: string;
+  isActive: boolean;
+}
 
 interface Props {
   initialDate: string;
@@ -39,6 +53,8 @@ interface Props {
   language?: string;
   currency?: string;
   initialView?: ViewMode;
+  services?: AdminOccupancyService[];
+  accountType?: string | null;
 }
 
 function timeLabel(minutes: number): string {
@@ -47,7 +63,15 @@ function timeLabel(minutes: number): string {
   return `${h}:${m}`;
 }
 
-export default function BookingsClient({ initialDate, initialBookings, language = "EN", currency = "Rs.", initialView = "date" }: Props) {
+export default function BookingsClient({
+  initialDate,
+  initialBookings,
+  language = "EN",
+  currency = "Rs.",
+  initialView = "date",
+  services = [],
+  accountType = null,
+}: Props) {
   const router = useRouter();
   const { toast } = useToast();
   const [date, setDate] = React.useState(initialDate);
@@ -56,6 +80,41 @@ export default function BookingsClient({ initialDate, initialBookings, language 
   const [loading, setLoading] = React.useState(false);
   const [updatingId, setUpdatingId] = React.useState<string | null>(null);
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
+  const [occupancyServiceId, setOccupancyServiceId] = React.useState<string>(
+    () => services.find((s) => s.isActive && s.isBookable)?.id ?? services[0]?.id ?? ""
+  );
+  const [finishDialog, setFinishDialog] = React.useState<{
+    booking: Booking;
+    usedMinutes: number;
+    chargeMode: "FULL" | "EARLY_DISCOUNT";
+  } | null>(null);
+
+  const bookableServices = React.useMemo(
+    () => services.filter((s) => s.isActive && s.isBookable),
+    [services]
+  );
+  const occupancyService = bookableServices.find((s) => s.id === occupancyServiceId) ?? bookableServices[0] ?? null;
+  const occupancy = React.useMemo(() => {
+    if (!occupancyService) return null;
+    return computeSlotOccupancy({
+      service: occupancyService,
+      bookings: bookings.filter(
+        (b) =>
+          b.serviceId === occupancyService.id ||
+          b.service?.name === occupancyService.name ||
+          b.serviceName === occupancyService.name
+      ),
+      bookingDate: date,
+      accountType,
+    });
+  }, [occupancyService, bookings, date, accountType]);
+  const finishQuote = finishDialog
+    ? quoteEarlyFinishDiscount({
+        totalAmount: Number(finishDialog.booking.amount ?? 0),
+        durationMinutes: finishDialog.booking.durationMinutes,
+        usedMinutes: finishDialog.usedMinutes,
+      })
+    : null;
 
 
 
@@ -134,6 +193,68 @@ export default function BookingsClient({ initialDate, initialBookings, language 
     }
   };
 
+  const openFinishDialog = (booking: Booking) => {
+    const elapsed = bookingElapsedMinutes(
+      booking.bookingDate,
+      booking.startMinutes
+    );
+    const usedMinutes = Math.min(
+      booking.durationMinutes,
+      Math.max(0, elapsed)
+    );
+    setFinishDialog({ booking, usedMinutes, chargeMode: "FULL" });
+  };
+
+  const confirmFinish = async () => {
+    if (!finishDialog) return;
+    const { booking, chargeMode, usedMinutes } = finishDialog;
+    setUpdatingId(booking.id);
+    try {
+      const res = await fetch(`/api/admin/bookings/${booking.id}/status`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status: "COMPLETED",
+          chargeMode,
+          ...(chargeMode === "EARLY_DISCOUNT" ? { usedMinutes } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        const quote = data.quote;
+        toast({
+          title: quote
+            ? `${t(language, "Booking completed", "बुकिङ सम्पन्न")} · ${quote.discountPercent}% ${t(language, "discount", "छुट")}`
+            : t(language, "Booking completed · full amount charged", "बुकिङ सम्पन्न · पूरा रकम लिइयो"),
+          variant: "success",
+        });
+        setBookings((prev) =>
+          view === "awaiting-payment"
+            ? prev.filter((b) => b.id !== booking.id)
+            : prev.map((b) =>
+                b.id === booking.id
+                  ? {
+                      ...b,
+                      status: "COMPLETED",
+                      chargedAmount: quote ? String(quote.payableAmount) : b.amount,
+                      discountAmount: quote ? String(quote.discountAmount) : null,
+                      discountPercent: quote ? String(quote.discountPercent) : null,
+                    }
+                  : b
+              )
+        );
+        setFinishDialog(null);
+        router.refresh();
+      } else {
+        toast({ title: "Could not complete booking", variant: "destructive", description: data.error });
+      }
+    } catch {
+      toast({ title: "Something went wrong", variant: "destructive" });
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
   const statusBadge = (status: string) => (
     <StatusChip status={status} label={orderStatusLabel(status, language)} />
   );
@@ -172,18 +293,20 @@ export default function BookingsClient({ initialDate, initialBookings, language 
 
   const exportBookings = () => {
     const rows: (string | number | null | undefined)[][] = [
-      ["Date", "Time / Plan", "Service", "Guest", "Phone", "Guests", "Status", "Amount", "Note", "Created at"],
+      ["Date", "Time / Plan", "Service", "Guest", "Phone", "Guests", "Status", "Amount", "Charged", "Discount %", "Note", "Created at"],
     ];
     for (const b of bookings) {
       rows.push([
         b.bookingDate,
         b.planName ?? `${timeLabel(b.startMinutes)}–${timeLabel(b.startMinutes + b.durationMinutes)}`,
-        b.service?.name ?? "",
+        bookingServiceName(b),
         b.contactName,
         b.contactPhone,
         b.guests,
         b.status,
         b.amount ?? "",
+        b.chargedAmount ?? "",
+        b.discountPercent ?? "",
         b.note ?? "",
         b.createdAt,
       ]);
@@ -248,6 +371,97 @@ export default function BookingsClient({ initialDate, initialBookings, language 
           {t(language, "Export CSV", "CSV निर्यात")}
         </button>
       </div>
+
+      {view === "date" && occupancyService && occupancy && (
+        <div className="bg-card rounded-2xl border border-border p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-foreground">
+                {t(language, "Slot occupancy", "स्लट उपलब्धता")} · {date}
+              </h2>
+              <p className="text-xs text-muted-foreground mt-0.5">
+                {language === "NE" ? occupancy.summary.ruleNep : occupancy.summary.ruleEn}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                value={occupancyService.id}
+                onChange={(e) => setOccupancyServiceId(e.target.value)}
+                className="rounded-lg border border-border bg-card px-3 py-1.5 text-sm text-foreground"
+              >
+                {bookableServices.map((s) => (
+                  <option key={s.id} value={s.id}>{s.name}</option>
+                ))}
+              </select>
+              <span className={`text-xs font-semibold px-2.5 py-1 rounded-full ${
+                occupancy.summary.freeSlots === 0
+                  ? "bg-[#FEE2E2] text-[#DC2626]"
+                  : "bg-primary/10 text-primary-text"
+              }`}>
+                {t(
+                  language,
+                  `${occupancy.summary.fullSlots} of ${occupancy.summary.totalSlots} slots full · ${occupancy.summary.bookedGuests}/${occupancy.summary.maxGuests} guests`,
+                  `${occupancy.summary.totalSlots} मध्ये ${occupancy.summary.fullSlots} स्लट भरिए · ${occupancy.summary.bookedGuests}/${occupancy.summary.maxGuests} जना`
+                )}
+              </span>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+            {occupancy.slots.map((slot) => {
+              const usedPercent = slot.venueCount
+                ? Math.min(100, Math.round((slot.bookedVenues / slot.venueCount) * 100))
+                : 0;
+              return (
+                <div
+                  key={slot.startMinutes}
+                  className={`rounded-xl border p-3 space-y-2 ${
+                    slot.isFull
+                      ? "border-red-200 bg-red-50/70"
+                      : slot.isPast
+                      ? "border-border bg-muted/40"
+                      : "border-border bg-background"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-semibold text-sm text-foreground">{slot.startLabel}–{slot.endLabel}</p>
+                      <p className="text-[11px] text-muted-foreground">
+                        {slot.bookedVenues}/{slot.venueCount} {t(language, "venues occupied", "स्थान भरिएको")}
+                      </p>
+                    </div>
+                    <span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-bold ${
+                      slot.isFull
+                        ? "bg-red-100 text-red-700"
+                        : slot.isPast
+                        ? "bg-muted text-muted-foreground"
+                        : "bg-emerald-100 text-emerald-700"
+                    }`}>
+                      {slot.isPast
+                        ? t(language, "Passed", "बित्यो")
+                        : slot.isFull
+                        ? t(language, "Full", "भरियो")
+                        : t(language, "Available", "उपलब्ध")}
+                    </span>
+                  </div>
+                  <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                    <div
+                      className={`h-full rounded-full ${slot.isFull ? "bg-red-500" : "bg-primary"}`}
+                      style={{ width: `${usedPercent}%` }}
+                    />
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {slot.isPast
+                      ? t(language, "This time has passed", "यो समय बितिसकेको छ")
+                      : slot.isFull
+                      ? t(language, `Full until ${slot.endLabel}`, `${slot.endLabel} सम्म भरिएको`)
+                      : `${slot.remainingVenues} ${t(language, "available", "उपलब्ध")}`}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {loading && bookings.length === 0 ? (
         <div className="flex items-center justify-center py-16 text-muted-foreground">
@@ -330,12 +544,12 @@ export default function BookingsClient({ initialDate, initialBookings, language 
                   )}
                   {b.status === "ACCEPTED" && (
                     <button
-                      onClick={() => changeStatus(b, "COMPLETED")}
+                      onClick={() => openFinishDialog(b)}
                       disabled={updatingId === b.id}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-primary/10 text-primary-text hover:bg-blue-200 text-xs font-medium"
                     >
                       {updatingId === b.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCheck className="w-3.5 h-3.5" />}
-                      {t(language, "Mark paid", "भुक्तानी भयो")}
+                      {t(language, "Finish & charge", "समाप्त र भुक्तानी")}
                     </button>
                   )}
                   {(b.status === "PENDING" || b.status === "ACCEPTED") && (
@@ -353,16 +567,23 @@ export default function BookingsClient({ initialDate, initialBookings, language 
 
               <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-sm text-muted-foreground">
                 <span className="flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-primary/70" /> {b.service.name}
+                  <span className="w-2 h-2 rounded-full bg-primary/70" /> {bookingServiceName(b)}
                 </span>
                 <span className="flex items-center gap-1.5"><Users className="w-4 h-4 text-muted-foreground" /> {b.guests} {t(language, "guests", "जना")}</span>
                 <span className="flex items-center gap-1.5"><Phone className="w-4 h-4 text-muted-foreground" /> {b.contactPhone}</span>
                 <span className="flex items-center gap-1.5">
                   <Clock className="w-4 h-4 text-muted-foreground" /> {formatRange(b)}
                 </span>
-                {b.amount != null && (
+                {b.discountPercent != null && Number(b.discountPercent) > 0 ? (
+                  <span className="font-semibold text-[#15803D]">
+                    {formatCurrency(Number(b.chargedAmount ?? b.amount ?? 0), currency)}
+                    <span className="ml-1 text-xs text-[#B45309]">
+                      ({Number(b.discountPercent)}% {t(language, "early-finish discount", "चाँडो सकिएको छुट")})
+                    </span>
+                  </span>
+                ) : b.amount != null ? (
                   <span className="font-semibold text-foreground">{formatCurrency(Number(b.amount), currency)}</span>
-                )}
+                ) : null}
               </div>
               {b.note && (
                 <p className="flex items-start gap-1.5 text-sm text-muted-foreground bg-muted/40 rounded-lg px-3 py-2">
@@ -409,7 +630,7 @@ export default function BookingsClient({ initialDate, initialBookings, language 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="rounded-xl bg-muted/40 p-3">
                   <p className="text-xs text-muted-foreground">{t(language, "Service", "सेवा")}</p>
-                  <p className="text-sm font-medium text-foreground mt-1">{selected.service.name}</p>
+                  <p className="text-sm font-medium text-foreground mt-1">{bookingServiceName(selected)}</p>
                 </div>
                 <div className="rounded-xl bg-muted/40 p-3">
                   <p className="text-xs text-muted-foreground">{t(language, "Date", "मिति")}</p>
@@ -432,7 +653,11 @@ export default function BookingsClient({ initialDate, initialBookings, language 
                 <div className="rounded-xl bg-muted/40 p-3">
                   <p className="text-xs text-muted-foreground">{t(language, "Amount", "रकम")}</p>
                   <p className="text-sm font-medium text-foreground mt-1">
-                    {selected.amount != null ? `${currency} ${Number(selected.amount).toFixed(2)}` : "—"}
+                    {selected.discountPercent != null && Number(selected.discountPercent) > 0
+                      ? `${currency} ${Number(selected.chargedAmount ?? selected.amount ?? 0).toFixed(2)} (${Number(selected.discountPercent)}% ${t(language, "off", "छुट")})`
+                      : selected.amount != null
+                      ? `${currency} ${Number(selected.amount).toFixed(2)}`
+                      : "—"}
                   </p>
                 </div>
                 <div className="rounded-xl bg-muted/40 p-3">
@@ -476,12 +701,15 @@ export default function BookingsClient({ initialDate, initialBookings, language 
               )}
               {selected.status === "ACCEPTED" && (
                 <button
-                  onClick={() => changeStatus(selected, "COMPLETED")}
+                  onClick={() => {
+                    setSelectedId(null);
+                    openFinishDialog(selected);
+                  }}
                   disabled={updatingId === selected.id}
                   className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-primary/10 text-foreground hover:bg-blue-200 text-sm font-medium disabled:opacity-60"
                 >
                   {updatingId === selected.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCheck className="w-4 h-4" />}
-                  {t(language, "Mark paid", "भुक्तानी भयो")}
+                  {t(language, "Finish & charge", "समाप्त र भुक्तानी")}
                 </button>
               )}
               {(selected.status === "PENDING" || selected.status === "ACCEPTED") && (
@@ -500,6 +728,171 @@ export default function BookingsClient({ initialDate, initialBookings, language 
                 className="px-4 py-2 rounded-lg border border-border text-foreground hover:bg-muted/40 text-sm font-medium"
               >
                 {t(language, "Close", "बन्द गर्नुहोस्")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {finishDialog && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 p-0 sm:p-4"
+          onClick={() => setFinishDialog(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="w-full sm:max-w-lg bg-card rounded-t-2xl sm:rounded-2xl border border-border shadow-xl max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4 p-5 border-b border-border">
+              <div>
+                <p className="text-xs font-medium text-primary-text uppercase tracking-wide flex items-center gap-1.5">
+                  <Receipt className="w-3.5 h-3.5" />
+                  {t(language, "Finish booking & collect payment", "बुकिङ समाप्त र भुक्तानी")}
+                </p>
+                <h2 className="text-lg font-bold text-foreground mt-1">
+                  {finishDialog.booking.contactName} · {bookingServiceName(finishDialog.booking)}
+                </h2>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {finishDialog.booking.bookingDate} · {formatRange(finishDialog.booking)} ·{" "}
+                  {t(language, `Scheduled ${finishDialog.booking.durationMinutes} min`, `निर्धारित ${finishDialog.booking.durationMinutes} मिनेट`)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFinishDialog(null)}
+                className="w-9 h-9 rounded-lg border border-border flex items-center justify-center text-muted-foreground hover:bg-muted/40 shrink-0"
+                aria-label={t(language, "Close", "बन्द गर्नुहोस्")}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="rounded-xl bg-muted/40 p-3 grid grid-cols-2 gap-3 text-sm">
+                <div>
+                  <p className="text-xs text-muted-foreground">{t(language, "Full amount", "पूरा रकम")}</p>
+                  <p className="font-semibold text-foreground mt-0.5">
+                    {formatCurrency(Number(finishDialog.booking.amount ?? 0), currency)}
+                  </p>
+                </div>
+                <div>
+                  <label className="text-xs text-muted-foreground block" htmlFor="used-minutes">
+                    {t(language, "Minutes used", "प्रयोग गरिएको मिनेट")}
+                  </label>
+                  <input
+                    id="used-minutes"
+                    type="number"
+                    min={0}
+                    max={finishDialog.booking.durationMinutes}
+                    value={finishDialog.usedMinutes}
+                    onChange={(e) =>
+                      setFinishDialog((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              usedMinutes: Math.min(
+                                prev.booking.durationMinutes,
+                                Math.max(0, Math.floor(Number(e.target.value) || 0))
+                              ),
+                            }
+                          : null
+                      )
+                    }
+                    className="mt-0.5 w-full rounded-lg border border-border bg-card px-2 py-1 text-sm font-semibold text-foreground"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setFinishDialog((prev) => (prev ? { ...prev, chargeMode: "FULL" } : null))}
+                  className={`w-full text-left rounded-xl border p-3 transition-colors ${
+                    finishDialog.chargeMode === "FULL"
+                      ? "border-primary bg-primary/5"
+                      : "border-border hover:bg-muted/40"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-sm text-foreground">
+                      {t(language, "Charge full amount", "पूरा रकम लिनुहोस्")}
+                    </span>
+                    <span className="font-bold text-primary-text">
+                      {formatCurrency(Number(finishDialog.booking.amount ?? 0), currency)}
+                    </span>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    {t(language, "Normal completion — no discount.", "सामान्य समाप्ति — कुनै छुट छैन।")}
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!finishQuote}
+                  onClick={() =>
+                    setFinishDialog((prev) => (prev ? { ...prev, chargeMode: "EARLY_DISCOUNT" } : null))
+                  }
+                  className={`w-full text-left rounded-xl border p-3 transition-colors disabled:opacity-50 ${
+                    finishDialog.chargeMode === "EARLY_DISCOUNT"
+                      ? "border-primary bg-primary/5"
+                      : "border-border hover:bg-muted/40"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-sm text-foreground">
+                      {t(language, "Ended early — apply discount", "चाँडो सकियो — छुट लागू गर्नुहोस्")}
+                    </span>
+                    {finishQuote && (
+                      <span className="font-bold text-[#15803D]">
+                        {formatCurrency(finishQuote.payableAmount, currency)}
+                      </span>
+                    )}
+                  </div>
+                  {finishQuote ? (
+                    <div className="text-xs text-muted-foreground mt-1 space-y-0.5">
+                      <p>
+                        {t(
+                          language,
+                          `${finishQuote.remainingMinutes} min unused → unused amount ${formatCurrency(finishQuote.unusedAmount, currency)} → half as discount ${formatCurrency(finishQuote.discountAmount, currency)}`,
+                          `${finishQuote.remainingMinutes} मिनेट बाँकी → बाँकी रकम ${formatCurrency(finishQuote.unusedAmount, currency)} → आधा छुट ${formatCurrency(finishQuote.discountAmount, currency)}`
+                        )}
+                      </p>
+                      <p className="font-semibold text-[#B45309]">
+                        {finishQuote.discountPercent}% {t(language, "discount", "छुट")} ·{" "}
+                        {t(language, "Payable", "तिर्नुपर्ने")} {formatCurrency(finishQuote.payableAmount, currency)}
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="text-xs text-muted-foreground mt-1">
+                      {t(language, "Enter fewer minutes than scheduled to calculate an early-finish discount.", "छुट गणना गर्न निर्धारित समयभन्दा कम मिनेट लेख्नुहोस्।")}
+                    </p>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 border-t border-border flex flex-wrap gap-2 justify-end">
+              <button
+                type="button"
+                onClick={() => setFinishDialog(null)}
+                className="px-4 py-2 rounded-lg border border-border text-foreground hover:bg-muted/40 text-sm font-medium"
+              >
+                {t(language, "Cancel", "रद्द गर्नुहोस्")}
+              </button>
+              <button
+                type="button"
+                onClick={confirmFinish}
+                disabled={updatingId === finishDialog.booking.id || (finishDialog.chargeMode === "EARLY_DISCOUNT" && !finishQuote)}
+                className="flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-sm font-semibold disabled:opacity-50"
+              >
+                {updatingId === finishDialog.booking.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCheck className="w-4 h-4" />}
+                {t(
+                  language,
+                  `Complete & record ${formatCurrency(finishDialog.chargeMode === "EARLY_DISCOUNT" && finishQuote ? finishQuote.payableAmount : Number(finishDialog.booking.amount ?? 0), currency)}`,
+                  `सम्पन्न गर्नुहोस् र ${formatCurrency(finishDialog.chargeMode === "EARLY_DISCOUNT" && finishQuote ? finishQuote.payableAmount : Number(finishDialog.booking.amount ?? 0), currency)} अभिलेख गर्नुहोस्`
+                )}
               </button>
             </div>
           </div>

@@ -49,6 +49,23 @@ export async function DELETE(
   const existing = await prisma.category.findFirst({ where: { id: categoryId, restaurantId } });
   if (!existing) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
+  const activeOrderItems = await prisma.orderItem.count({
+    where: {
+      OR: [
+        { menuItem: { categoryId } },
+        { menuItemVariant: { menuItem: { categoryId } } },
+      ],
+      order: { status: { in: ["PENDING", "ACCEPTED", "PREPARING", "READY"] } },
+      status: { not: "CANCELLED" },
+    },
+  });
+  if (activeOrderItems > 0) {
+    return NextResponse.json(
+      { error: "This category contains items currently used on open orders. Complete or cancel those orders before deleting the category." },
+      { status: 400 }
+    );
+  }
+
   await prisma.category.delete({ where: { id: categoryId } });
   return NextResponse.json({ success: true });
 }

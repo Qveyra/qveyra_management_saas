@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { startOfBusinessDay, todayInRestaurantTz } from "@/lib/db";
 import { formatCurrency, formatDateShort } from "@/lib/utils";
-import { minutesToLabel } from "@/lib/booking-time";
+import { bookingServiceName, minutesToLabel } from "@/lib/booking-time";
 
 export interface AttentionDetail {
   id: string;
@@ -123,6 +123,7 @@ export async function getDashboardOverview(
           bookingDate: true,
           startMinutes: true,
           guests: true,
+          serviceName: true,
           service: { select: { name: true } },
         },
       }),
@@ -140,6 +141,7 @@ export async function getDashboardOverview(
           guests: true,
           amount: true,
           planName: true,
+          serviceName: true,
           service: { select: { name: true } },
         },
       }),
@@ -226,6 +228,7 @@ export async function getDashboardOverview(
           createdAt: true,
           bookingDate: true,
           startMinutes: true,
+          serviceName: true,
           service: { select: { name: true } },
         },
       }),
@@ -256,14 +259,14 @@ export async function getDashboardOverview(
 
   const bookingDetails: AttentionDetail[] = pendingBookingRows.map((booking) => ({
     id: `booking-${booking.id}`,
-    primary: `${booking.contactName} · ${booking.service.name}`,
+    primary: `${booking.contactName} · ${bookingServiceName(booking)}`,
     secondary: `${dateLabel(booking.bookingDate)} · ${minutesToLabel(booking.startMinutes)} · ${booking.guests} ${booking.guests === 1 ? "guest" : "guests"}`,
     pastDue: booking.bookingDate < dateKey,
   }));
 
   const awaitingPaymentDetails: AttentionDetail[] = awaitingPaymentRows.map((booking) => ({
     id: `unpaid-${booking.id}`,
-    primary: `${booking.contactName} · ${booking.service.name}`,
+    primary: `${booking.contactName} · ${bookingServiceName(booking)}`,
     secondary: `${dateLabel(booking.bookingDate)} · ${minutesToLabel(booking.startMinutes)}${booking.amount ? ` · ${formatCurrency(Number(booking.amount), options.currency)}` : ""}`,
     pastDue: booking.bookingDate < dateKey,
   }));
@@ -388,8 +391,8 @@ export async function getDashboardOverview(
         time: timeLabel(booking.createdAt),
         relativeEn: relative.en,
         relativeNep: relative.nep,
-        titleEn: `Booking request · ${booking.service.name}`,
-        titleNep: `बुकिङ अनुरोध · ${booking.service.name}`,
+        titleEn: `Booking request · ${bookingServiceName(booking)}`,
+        titleNep: `बुकिङ अनुरोध · ${bookingServiceName(booking)}`,
         detailEn: `${booking.contactName} · ${minutesToLabel(booking.startMinutes)}`,
         detailNep: `${booking.contactName} · ${minutesToLabel(booking.startMinutes)}`,
         tone: "amber" as const,

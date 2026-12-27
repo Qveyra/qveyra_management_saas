@@ -15,12 +15,16 @@ interface ServicePlan {
   isActive: boolean;
 }
 
-interface Service {
+export interface HubService {
   id: string;
   name: string;
-  type: "ROOM" | "POOL" | "TABLE_GAME" | "ADVENTURE" | "OTHER";
+  type: string;
   price: string;
   capacity: number;
+  venueCount: number;
+  slotDurationMinutes: number;
+  openingMinutes: number;
+  closingMinutes: number;
   isActive: boolean;
   isBookable: boolean;
   plans?: ServicePlan[];
@@ -30,9 +34,10 @@ interface Props {
   slug: string;
   language: string;
   currency: string;
+  accountType?: string | null;
   initialDate: string;
   initialBookings: React.ComponentProps<typeof BookingsClient>["initialBookings"];
-  services: Service[];
+  services: HubService[];
   initialTab?: "requests" | "qr";
   initialServiceId?: string | null;
   initialView?: "date" | "awaiting-payment";
@@ -42,6 +47,7 @@ export default function BookingsHub({
   slug,
   language,
   currency,
+  accountType = null,
   initialDate,
   initialBookings,
   services,
@@ -95,6 +101,8 @@ export default function BookingsHub({
           language={language}
           currency={currency}
           initialView={initialView}
+          services={services}
+          accountType={accountType}
         />
       ) : (
         <BookingQrPanel

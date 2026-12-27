@@ -3,17 +3,15 @@ import { NextResponse } from "next/server";
 import { mkdir, writeFile } from "fs/promises";
 import path from "path";
 import { randomUUID } from "crypto";
+import sharp from "sharp";
 import { enforceAdminApiFeature } from "@/lib/admin-api-guard";
 
 export const runtime = "nodejs";
 
-const MAX_BYTES = 5 * 1024 * 1024; // 5MB
-const ALLOWED = new Map<string, string>([
-  ["image/jpeg", "jpg"],
-  ["image/png", "png"],
-  ["image/webp", "webp"],
-  ["image/gif", "gif"],
-]);
+const MAX_BYTES = 5 * 1024 * 1024; // 5MB upload limit before processing
+const ALLOWED = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+const MAX_DIMENSION = 1600;
+const WEBP_QUALITY = 82;
 
 export async function POST(req: Request) {
   const session = await auth();
@@ -29,11 +27,9 @@ export async function POST(req: Request) {
   }
   if (file.size <= 0) return NextResponse.json({ error: "File is empty" }, { status: 400 });
   if (file.size > MAX_BYTES) {
-    return NextResponse.json({ error: "Image is too large (max 5MB)" }, { status: 400 });
+    return NextResponse.json({ error: "Image is too large (max 5MB)", code: "FILE_TOO_LARGE" }, { status: 400 });
   }
-
-  const ext = ALLOWED.get(file.type);
-  if (!ext) {
+  if (!ALLOWED.has(file.type)) {
     return NextResponse.json({ error: "Only JPG, PNG, WEBP or GIF images are allowed" }, { status: 400 });
   }
 
@@ -46,11 +42,34 @@ export async function POST(req: Request) {
   const okSig = (file.type === "image/jpeg" && isJpeg) || (file.type === "image/png" && isPng) || (file.type === "image/gif" && isGif) || (file.type === "image/webp" && isWebp);
   if (!okSig) return NextResponse.json({ error: "Invalid image file" }, { status: 400 });
 
+  let output: Buffer;
+  let ext = "webp";
+  try {
+    if (file.type === "image/gif") {
+      // Preserve GIFs (may be animated); only resize if extremely large.
+      const image = sharp(bytes, { animated: true });
+      const meta = await image.metadata();
+      const needsResize = (meta.width ?? 0) > MAX_DIMENSION || (meta.height ?? 0) > MAX_DIMENSION;
+      output = needsResize
+        ? await image.resize({ width: MAX_DIMENSION, height: MAX_DIMENSION, fit: "inside", withoutEnlargement: true }).gif().toBuffer()
+        : bytes;
+      ext = "gif";
+    } else {
+      output = await sharp(bytes)
+        .rotate()
+        .resize({ width: MAX_DIMENSION, height: MAX_DIMENSION, fit: "inside", withoutEnlargement: true })
+        .webp({ quality: WEBP_QUALITY })
+        .toBuffer();
+    }
+  } catch {
+    return NextResponse.json({ error: "Could not process image. Try a different file." }, { status: 400 });
+  }
+
   const dir = path.join(process.cwd(), "public", "uploads", "menu");
   await mkdir(dir, { recursive: true });
 
   const filename = `${restaurantId}-${Date.now()}-${randomUUID().slice(0, 8)}.${ext}`;
-  await writeFile(path.join(dir, filename), bytes);
+  await writeFile(path.join(dir, filename), output);
 
   return NextResponse.json({ url: `/uploads/menu/${filename}` });
 }

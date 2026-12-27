@@ -548,3 +548,47 @@
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
 }
+
+@media (max-width: 640px) {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    overflow-x: hidden;
+  }
+
+  .app-canvas {
+    padding: 0.75rem;
+  }
+
+  .app-canvas > * {
+    min-width: 0;
+  }
+
+  button,
+  [role="button"],
+  a {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  table {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .menu-card-hover {
+    border-radius: 1rem;
+  }
+
+  .customer-surface {
+    padding-bottom: calc(8rem + env(safe-area-inset-bottom));
+  }
+}

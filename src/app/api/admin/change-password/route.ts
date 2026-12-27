@@ -1,9 +1,9 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import { z } from "zod";
-import bcrypt from "bcryptjs";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { logActivity } from "@/lib/activity";
+import { hashPassword, verifyPassword } from "@/lib/password";
 
 const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, "Enter your current password"),
@@ -29,13 +29,13 @@ export async function POST(req: Request) {
   });
   if (!record?.passwordHash) return NextResponse.json({ error: "Account not found" }, { status: 404 });
 
-  const matches = await bcrypt.compare(currentPassword, record.passwordHash);
+  const matches = await verifyPassword(currentPassword, record.passwordHash);
   if (!matches) return NextResponse.json({ error: "Current password is incorrect" }, { status: 400 });
 
   await prisma.user.update({
     where: { id: user.id },
     data: {
-      passwordHash: await bcrypt.hash(newPassword, 12),
+      passwordHash: await hashPassword(newPassword),
       // Revoke every existing login (including this browser's) so all clients
       // must sign in again with the new password.
       tokenVersion: { increment: 1 },

@@ -26,7 +26,7 @@ export default async function BookingsPage({
   const [restaurant, bookings, services] = await Promise.all([
     prisma.restaurant.findUnique({
       where: { id: user.restaurantId! },
-      select: { language: true, bookingsEnabled: true, currency: true, slug: true },
+      select: { language: true, bookingsEnabled: true, currency: true, slug: true, accountType: true },
     }),
     initialView === "awaiting-payment"
       ? getAwaitingPaymentBookings(user.restaurantId!)
@@ -78,6 +78,7 @@ export default async function BookingsPage({
 
       <BookingsHub
         slug={restaurant.slug}
+        accountType={restaurant.accountType}
         language={lang}
         currency={restaurant.currency}
         initialDate={bookingDate}

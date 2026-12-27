@@ -3,6 +3,8 @@ import { Prisma, OrderStatus, OrderItemStatus, BookingStatus } from "@prisma/cli
 import { businessDateOf } from "@/lib/business-date";
 import { createNotification } from "@/lib/notifications";
 import { minutesToLabel } from "@/lib/booking-time";
+import { checkRangeCapacity, computeSlotOccupancy } from "@/lib/booking-occupancy";
+import { quoteEarlyFinishDiscount, type EarlyFinishQuote } from "@/lib/booking-pricing";
 import { getEffectiveAccess, isBookingOnlyMode } from "@/lib/plans";
 import {
   newOrderMessage,
@@ -526,7 +528,7 @@ export async function setOrderItemStatus(
   }
 
   const terminal = item.status;
-  const isInstant = !item.menuItem.requiresPreparation;
+  const isInstant = !item.menuItem?.requiresPreparation;
   const allowed =
     terminal === "NEW" &&
     (status === "PREPARING" || status === "CANCELLED" || (status === "SERVED" && isInstant));
@@ -564,7 +566,7 @@ export async function serveOrderItem(itemId: string, restaurantId: string, incre
     throw Object.assign(new Error("Accept the order first."), { code: "PENDING_ORDER" });
   }
 
-  const isInstant = !item.menuItem.requiresPreparation;
+  const isInstant = !item.menuItem?.requiresPreparation;
   if (isInstant) {
     const updated = await prisma.orderItem.update({
       where: { id: itemId },
@@ -920,11 +922,31 @@ export interface BookableSlot {
   endMinutes: number;
   startLabel: string;
   endLabel: string;
+  /** Venues occupied by PENDING/ACCEPTED bookings overlapping this slot. */
+  bookedVenues: number;
+  venueCount: number;
+  remainingVenues: number;
+  bookedGuests: number;
+  maxGuests: number;
+  isFull: boolean;
+  isPast: boolean;
 }
 
-function dateToUtcMinutes(bookingDate: string, minutes: number): number {
-  const [year, month, day] = bookingDate.split("-").map(Number);
-  return Date.UTC(year, month - 1, day) + minutes * 60_000;
+export interface SlotAvailability {
+  slots: BookableSlot[];
+  summary: {
+    totalSlots: number;
+    fullSlots: number;
+    freeSlots: number;
+    venueCount: number;
+    capacity: number;
+    maxGuests: number;
+    bookedGuests: number;
+    unitEn: string;
+    unitNep: string;
+    ruleEn: string;
+    ruleNep: string;
+  };
 }
 
 /** Active services visible on the customer app (bookable + info-only). */
@@ -966,29 +988,28 @@ export async function getBookableServiceById(serviceId: string, restaurantId: st
 }
 
 /**
- * Free time slots for a service on a given calendar day.
+ * Every preset slot for a service on a calendar day, with its exact occupancy.
  * Rooms are full-day: a single slot is returned when booked for a night.
+ * Full and past slots are returned too so customers can see how busy the day is
+ * and exactly when a service fills up, rather than guessing from missing slots.
  */
 export async function getBookableSlots(
   serviceId: string,
   restaurantId: string,
   bookingDate: string
-): Promise<BookableSlot[]> {
-  const service = await prisma.bookableService.findFirst({
-    where: { id: serviceId, restaurantId, isActive: true },
-  });
-  // Information-only services are shown for display but have no free slots.
-  if (!service || !service.isBookable) return [];
-
-  const duration = service.slotDurationMinutes;
-  let candidates: { start: number; end: number }[] = [];
-  if (service.type === "ROOM") {
-    candidates = [{ start: service.openingMinutes, end: service.openingMinutes + duration }];
-  } else {
-    for (let s = service.openingMinutes; s + duration <= service.closingMinutes; s += duration) {
-      candidates.push({ start: s, end: s + duration });
-    }
-  }
+): Promise<SlotAvailability | null> {
+  const [service, restaurant] = await Promise.all([
+    prisma.bookableService.findFirst({
+      where: { id: serviceId, restaurantId, isActive: true },
+    }),
+    prisma.restaurant.findUnique({
+      where: { id: restaurantId },
+      select: { accountType: true },
+    }),
+  ]);
+  if (!service) return null;
+  // Information-only services are shown for display but have no slots.
+  if (!service.isBookable) return null;
 
   // Pull bookings around the target day to catch overnight overlaps.
   const [y, m, d] = bookingDate.split("-").map(Number);
@@ -1002,35 +1023,15 @@ export async function getBookableSlots(
       // Multi-day memberships do not consume an hourly venue slot.
       durationMinutes: { lte: 1440 },
     },
-    select: { bookingDate: true, startMinutes: true, durationMinutes: true },
+    select: { bookingDate: true, startMinutes: true, durationMinutes: true, guests: true },
   });
-  const occupied = existing.map((b) => ({
-    start: dateToUtcMinutes(b.bookingDate, b.startMinutes),
-    end: dateToUtcMinutes(b.bookingDate, b.startMinutes + b.durationMinutes),
-  }));
 
-  const free: BookableSlot[] = [];
-  const slotStartMs = dateToUtcMinutes(bookingDate, 0);
-  const slotEndMs = dateToUtcMinutes(bookingDate, 1440);
-  for (const { start, end } of candidates) {
-    const cs = dateToUtcMinutes(bookingDate, start);
-    const ce = dateToUtcMinutes(bookingDate, end);
-    const clashes = occupied.filter((o) => o.start < ce && o.end > cs).length;
-    if (clashes < service.venueCount && sliceInsideDay(cs, ce, slotStartMs, slotEndMs)) {
-      const endNextDay = end > 1440;
-      free.push({
-        startMinutes: start,
-        endMinutes: end,
-        startLabel: minutesToLabel(start),
-        endLabel: endNextDay ? `${minutesToLabel(end - 1440)} (+1 day)` : minutesToLabel(end),
-      });
-    }
-  }
-  return free;
-}
-
-function sliceInsideDay(startMs: number, endMs: number, dayStartMs: number, dayEndMs: number): boolean {
-  return startMs < dayEndMs && endMs > dayStartMs;
+  return computeSlotOccupancy({
+    service,
+    bookings: existing,
+    bookingDate,
+    accountType: restaurant?.accountType ?? null,
+  });
 }
 
 /**
@@ -1045,14 +1046,18 @@ export async function checkBookingTimeAvailable(input: {
   bookingDate: string;
   startMinutes: number;
   durationMinutes: number;
+  guests?: number;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   const service = await prisma.bookableService.findFirst({
     where: { id: input.serviceId, restaurantId: input.restaurantId, isActive: true },
     select: {
+      type: true,
       isBookable: true,
+      capacity: true,
       openingMinutes: true,
       closingMinutes: true,
       venueCount: true,
+      slotDurationMinutes: true,
     },
   });
   if (!service) return { ok: false, error: "This service is not available for booking." };
@@ -1089,26 +1094,17 @@ export async function checkBookingTimeAvailable(input: {
       // Multi-day memberships do not consume an hourly venue slot.
       durationMinutes: { lte: 1440 },
     },
-    select: { bookingDate: true, startMinutes: true, durationMinutes: true },
+    select: { bookingDate: true, startMinutes: true, durationMinutes: true, guests: true },
   });
 
-  const rangeStart = dateToUtcMinutes(input.bookingDate, input.startMinutes);
-  const rangeEnd = rangeStart + input.durationMinutes * 60_000;
-  const clashes = existing.filter((b) => {
-    const bs = dateToUtcMinutes(b.bookingDate, b.startMinutes);
-    const be = bs + b.durationMinutes * 60_000;
-    return bs < rangeEnd && be > rangeStart;
-  }).length;
-
-  if (clashes >= service.venueCount) {
-    return {
-      ok: false,
-      error:
-        "That time slot is already taken. Please choose another custom time within the available slots.",
-    };
-  }
-
-  return { ok: true };
+  return checkRangeCapacity({
+    service,
+    bookings: existing,
+    bookingDate: input.bookingDate,
+    startMinutes: input.startMinutes,
+    durationMinutes: input.durationMinutes,
+    guests: input.guests ?? 1,
+  });
 }
 
 /** Create a booking with race-safe capacity check inside a transaction. */
@@ -1168,9 +1164,9 @@ export async function createBooking(input: {
   if (durationMinutes <= 0 || input.startMinutes < 0 || input.startMinutes >= 1440) {
     return { ok: false, error: "Invalid slot" };
   }
-  // Sub-day slots must not cross midnight. A full-day (24h) slot may start at a
-  // check-in time and end the next day (e.g. 14:00 -> 14:00 next day).
-  if (durationMinutes < 1440 && input.startMinutes + durationMinutes > 1440) {
+  // Hourly / same-day services must fit inside the day. Multi-day membership
+  // plans intentionally extend past the day boundary.
+  if (durationMinutes <= 1440 && input.startMinutes + durationMinutes > 1440) {
     return { ok: false, error: "Invalid slot" };
   }
   // Custom start/end times must fall inside the service's bookable hours.
@@ -1207,28 +1203,24 @@ export async function createBooking(input: {
           // Multi-day memberships do not consume an hourly venue slot.
           durationMinutes: { lte: 1440 },
         },
-        select: { bookingDate: true, startMinutes: true, durationMinutes: true },
+        select: { bookingDate: true, startMinutes: true, durationMinutes: true, guests: true },
       });
-      const cs = dateToUtcMinutes(input.bookingDate, input.startMinutes);
-      const ce = cs + durationMinutes * 60_000;
-      const clashes = existing.filter((b) => {
-        const bs = dateToUtcMinutes(b.bookingDate, b.startMinutes);
-        const be = bs + b.durationMinutes * 60_000;
-        return bs < ce && be > cs;
-      }).length;
-      if (clashes >= service.venueCount) {
-        return {
-          ok: false as const,
-          error:
-            "That time slot is already taken. Please choose another custom time within the available slots.",
-        };
-      }
+      const capacityCheck = checkRangeCapacity({
+        service,
+        bookings: existing,
+        bookingDate: input.bookingDate,
+        startMinutes: input.startMinutes,
+        durationMinutes,
+        guests: input.guests ?? 1,
+      });
+      if (!capacityCheck.ok) return { ok: false as const, error: capacityCheck.error };
     }
 
     const booking = await tx.booking.create({
       data: {
         restaurantId: input.restaurantId,
         serviceId: input.serviceId,
+        serviceName: service.name,
         tableSessionId: input.tableSessionId ?? null,
         contactName: input.contactName,
         contactPhone: input.contactPhone,
@@ -1268,12 +1260,20 @@ export async function createBooking(input: {
   });
 }
 
-/** Owner actions on a booking, with tenant isolation. */
+/**
+ * Owner actions on a booking, with tenant isolation.
+ *
+ * Cancelled/rejected bookings record no revenue. Completing a booking records
+ * the full amount by default; when a booking ends early the admin can choose
+ * `chargeMode: "EARLY_DISCOUNT"` with `usedMinutes`, which discounts half of
+ * the unused-time amount (see `quoteEarlyFinishDiscount`).
+ */
 export async function updateBookingStatus(
   bookingId: string,
   restaurantId: string,
-  status: BookingStatus
-): Promise<{ ok: true } | { ok: false; error: string }> {
+  status: BookingStatus,
+  options?: { chargeMode?: "FULL" | "EARLY_DISCOUNT"; usedMinutes?: number }
+): Promise<{ ok: true; quote?: EarlyFinishQuote } | { ok: false; error: string }> {
   const allowed: Record<BookingStatus, BookingStatus[]> = {
     PENDING: ["ACCEPTED", "REJECTED", "CANCELLED"],
     ACCEPTED: ["REJECTED", "COMPLETED", "CANCELLED"],
@@ -1283,7 +1283,14 @@ export async function updateBookingStatus(
   };
   const existing = await prisma.booking.findFirst({
     where: { id: bookingId, restaurantId },
-    select: { id: true, status: true, amount: true },
+    select: {
+      id: true,
+      status: true,
+      amount: true,
+      bookingDate: true,
+      startMinutes: true,
+      durationMinutes: true,
+    },
   });
   if (!existing) return { ok: false, error: "Booking not found" };
   if (existing.status === status) return { ok: false, error: "Booking is already in that status" };
@@ -1292,30 +1299,50 @@ export async function updateBookingStatus(
   }
 
   if (status === "COMPLETED") {
+    const total = Number(existing.amount ?? 0);
+    let quote: EarlyFinishQuote | null = null;
+    if (options?.chargeMode === "EARLY_DISCOUNT") {
+      quote = quoteEarlyFinishDiscount({
+        totalAmount: total,
+        durationMinutes: existing.durationMinutes,
+        usedMinutes: options.usedMinutes ?? 0,
+      });
+      if (!quote) {
+        return { ok: false, error: "No early-finish discount applies to this booking." };
+      }
+    }
+    const payable = quote ? quote.payableAmount : total;
     const paidAt = new Date();
     await prisma.$transaction(async (tx) => {
       await tx.booking.update({
         where: { id: bookingId },
-        data: { status, paidAt },
+        data: {
+          status,
+          paidAt,
+          chargedAmount: total > 0 ? payable : null,
+          discountAmount: quote?.discountAmount ?? null,
+          discountPercent: quote?.discountPercent ?? null,
+        },
       });
       // A completed booking represents money collected at the counter; only
-      // bookings with a priced plan/service contribute to revenue.
-      if (existing.amount != null && Number(existing.amount) > 0) {
+      // bookings with a priced plan/service contribute to revenue. Cancelled and
+      // rejected bookings never create a Payment record.
+      if (payable > 0) {
         await tx.payment.upsert({
           where: { bookingId },
-          update: {},
+          update: { amount: payable, paidAt, businessDate: businessDateOf(paidAt) },
           create: {
             restaurantId,
             type: "BOOKING",
             bookingId,
-            amount: existing.amount,
+            amount: payable,
             paidAt,
             businessDate: businessDateOf(paidAt),
           },
         });
       }
     });
-    return { ok: true };
+    return { ok: true, ...(quote ? { quote } : {}) };
   }
 
   await prisma.booking.update({ where: { id: bookingId }, data: { status } });

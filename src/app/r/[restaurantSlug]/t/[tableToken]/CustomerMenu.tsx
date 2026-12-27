@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { useParams } from "next/navigation";
 import { formatCurrency } from "@/lib/utils";
 import { t } from "@/lib/i18n";
@@ -399,9 +400,13 @@ export default function CustomerMenu({
           </div>
           <div className="flex items-center gap-4">
             {restaurant.logoUrl ? (
-              <img
+              <Image
                 src={restaurant.logoUrl}
                 alt={restaurant.name}
+                width={80}
+                height={80}
+                sizes="80px"
+                preload
                 className="w-18 h-18 sm:w-20 sm:h-20 rounded-2xl object-cover shadow-2xl ring-2 ring-white/20"
               />
             ) : (
@@ -572,9 +577,12 @@ export default function CustomerMenu({
                     className="bg-card/95 backdrop-blur rounded-2xl shadow-sm border border-border flex overflow-hidden menu-card-hover"
                   >
                     {service.imageUrl ? (
-                      <img
+                      <Image
                         src={service.imageUrl}
                         alt={service.name}
+                        width={128}
+                        height={132}
+                        sizes="(max-width: 640px) 112px, 128px"
                         className="w-28 sm:w-32 min-h-[132px] object-cover shrink-0"
                         loading="lazy"
                       />
@@ -671,9 +679,12 @@ export default function CustomerMenu({
                       className="bg-card/95 backdrop-blur rounded-2xl shadow-sm border border-border flex overflow-hidden menu-card-hover"
                     >
                       {item.imageUrl ? (
-                        <img
+                        <Image
                           src={item.imageUrl}
                           alt={item.name}
+                          width={128}
+                          height={132}
+                          sizes="(max-width: 640px) 112px, 128px"
                           className="w-28 sm:w-32 min-h-[132px] object-cover shrink-0"
                           loading="lazy"
                         />
