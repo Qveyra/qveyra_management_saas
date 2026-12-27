@@ -6,6 +6,17 @@ import { enforceAdminApiFeature } from "@/lib/admin-api-guard";
 
 const statusSchema = z.object({
   status: z.enum(["ACCEPTED", "REJECTED", "CANCELLED", "COMPLETED"]),
+  // Optional early-finish billing choice when completing a booking.
+  chargeMode: z.enum(["FULL", "EARLY_DISCOUNT"]).optional(),
+  usedMinutes: z.number().int().min(0).max(1440).optional(),
+}).superRefine((value, ctx) => {
+  if (value.chargeMode === "EARLY_DISCOUNT" && value.usedMinutes === undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["usedMinutes"],
+      message: "usedMinutes is required for an early-finish discount",
+    });
+  }
 });
 
 async function getRestaurantId(): Promise<string | null> {
@@ -27,7 +38,10 @@ export async function PATCH(
   const parsed = statusSchema.safeParse(body);
   if (!parsed.success) return NextResponse.json({ error: "Invalid status" }, { status: 400 });
 
-  const result = await updateBookingStatus(id, restaurantId, parsed.data.status);
-  if (!result.ok) return NextResponse.json({ error: result.error }, { status: 404 });
-  return NextResponse.json({ success: true });
+  const result = await updateBookingStatus(id, restaurantId, parsed.data.status, {
+    chargeMode: parsed.data.chargeMode,
+    usedMinutes: parsed.data.usedMinutes,
+  });
+  if (!result.ok) return NextResponse.json({ error: result.error }, { status: 400 });
+  return NextResponse.json({ success: true, quote: result.quote ?? null });
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { formatCurrency } from "@/lib/utils";
@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/components/ui/toast";
-import { Pencil, Trash2, Flame, StickyNote, ChevronDown, ChevronRight, GripVertical, Power, QrCode, ExternalLink, Send, CalendarCheck, Loader2 } from "lucide-react";
+import { Pencil, Trash2, Flame, StickyNote, ChevronDown, ChevronRight, GripVertical, Power, QrCode, ExternalLink, Send, CalendarCheck, Loader2, Search } from "lucide-react";
 import ServiceThumb from "@/components/admin/ServiceThumb";
 import { minutesLabel, typeLabel } from "@/app/admin/bookings/services/service-utils";
 import { t } from "@/lib/i18n";
@@ -156,6 +156,8 @@ export default function MenuPageClient({
   const [cats, setCats] = useState<Category[]>(categories);
   const [services, setServices] = useState<BookableService[]>(bookableServices);
   const [view, setView] = useState<"all" | "items" | "services" | "availability">("all");
+  const [search, setSearch] = useState("");
+  const [searchInput, setSearchInput] = useState("");
   const [publishingAll, setPublishingAll] = useState(false);
   const [publishingId, setPublishingId] = useState<string | null>(null);
   const [servicesExpanded, setServicesExpanded] = useState(true);
@@ -167,6 +169,11 @@ export default function MenuPageClient({
   const [expanded, setExpanded] = useState<Record<string, boolean>>(
     Object.fromEntries(categories.map((c) => [c.id, true]))
   );
+
+  useEffect(() => {
+    const id = window.setTimeout(() => setSearch(searchInput.trim().toLowerCase()), 250);
+    return () => window.clearTimeout(id);
+  }, [searchInput]);
 
   // Keep local ordering/availability in sync with fresh server data (after
   // router.refresh()) using the "adjust state during render" pattern, so the
@@ -567,6 +574,25 @@ export default function MenuPageClient({
     onClick: (e: React.MouseEvent) => e.stopPropagation(),
   });
 
+  const normalizedSearch = search.trim().toLowerCase();
+  const matchesSearch = (value: string | null | undefined) => !normalizedSearch || (value ?? "").toLowerCase().includes(normalizedSearch);
+
+  const filteredCats = !normalizedSearch
+    ? cats
+    : cats
+        .map((category) => {
+          const categoryMatch = matchesSearch(category.name);
+          const menuItems = category.menuItems.filter((item) =>
+            categoryMatch || [item.name, item.description, item.referenceCode, item.unitLabel, item.specifications].some(matchesSearch)
+          );
+          return { ...category, menuItems };
+        })
+        .filter((category) => category.menuItems.length > 0);
+
+  const filteredServices = !normalizedSearch
+    ? services
+    : services.filter((service) => [service.name, service.description, typeLabel(service.type, language)].some(matchesSearch));
+
   const showServicesSection = bookingsEnabled && (view === "all" || view === "services");
   const showItemsSection = view === "all" || view === "items";
 
@@ -625,11 +651,24 @@ export default function MenuPageClient({
             Availability
           </button>
         </div>
-        <span className="text-xs text-muted-foreground">
-          {view === "availability"
-            ? "On/Off for items, variants & bookable services"
-            : "Drag to reorder · toggle availability"}
-        </span>
+        <div className="flex flex-wrap items-center gap-2 ml-auto">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type="search"
+              value={searchInput}
+              onChange={(e) => setSearchInput(e.target.value)}
+              placeholder={t(language, "Search items or services…", "वस्तु वा सेवा खोज्नुहोस्…")}
+              aria-label={t(language, "Search items or services", "वस्तु वा सेवा खोज्नुहोस्")}
+              className="w-52 rounded-lg border border-border bg-card pl-8 pr-3 py-1.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-orange-200"
+            />
+          </div>
+          <span className="text-xs text-muted-foreground">
+            {view === "availability"
+              ? "On/Off for items, variants & bookable services"
+              : "Drag to reorder · toggle availability"}
+          </span>
+        </div>
       </div>
 
       {view === "all" && bookingsEnabled && (
@@ -706,18 +745,23 @@ export default function MenuPageClient({
               </CardHeader>
               {servicesExpanded && (
                 <CardContent className="p-0 border-t">
-                  {services.length === 0 ? (
+                  {filteredServices.length === 0 ? (
                     <div className="py-8 text-center text-muted-foreground text-sm">
-                      No bookable services yet.{" "}
-                      <Link href="/admin/bookings/services?new=1" className="text-primary-text underline font-medium">
-                        Add your first service
-                      </Link>{" "}
-                      so customers can see and book it here.
+                      {normalizedSearch ? (
+                        t(language, "No services match your search.", "खोजसँग मिल्ने सेवा भेटिएन।")
+                      ) : (
+                        <>
+                          No bookable services yet.{" "}
+                          <Link href="/admin/bookings/services?new=1" className="text-primary-text underline font-medium">
+                            Add your first service
+                          </Link>{" "}
+                          so customers can see and book it here.
+                        </>
+                      )}
                     </div>
                   ) : (
                     <div className="divide-y">
-                      {services.map((service) => {
-                        const canDelete = !service._count || service._count.bookings === 0;
+                      {filteredServices.map((service) => {
                         const planCount = (service.plans ?? []).filter((p) => p.isActive).length;
                         return (
                           <div
@@ -775,9 +819,8 @@ export default function MenuPageClient({
                               </Link>
                               <button
                                 onClick={() => deleteService(service)}
-                                disabled={!canDelete}
-                                className="p-1.5 rounded-md hover:bg-[#FEE2E2] text-muted-foreground hover:text-[#DC2626] transition-colors disabled:opacity-40"
-                                title={canDelete ? "Delete service" : "Has bookings — hide instead"}
+                                className="p-1.5 rounded-md hover:bg-[#FEE2E2] text-muted-foreground hover:text-[#DC2626] transition-colors"
+                                title="Delete service (blocked only while it has active bookings)"
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -792,7 +835,13 @@ export default function MenuPageClient({
             </Card>
           )}
 
-          {showItemsSection && cats.map((category) => {
+          {showItemsSection && normalizedSearch && filteredCats.length === 0 && (
+            <div className="bg-card rounded-2xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
+              {t(language, "No items match your search.", "खोजसँग मिल्ने वस्तु भेटिएन।")}
+            </div>
+          )}
+
+          {showItemsSection && filteredCats.map((category) => {
             const catOver =
               over && drag?.kind === "category" && over.id === category.id ? over : null;
             return (
@@ -858,9 +907,6 @@ export default function MenuPageClient({
                         {category.menuItems.map((item) => {
                           const itemOver =
                           over && drag?.kind === "item" && over.id === item.id ? over : null;
-                          const hasOrderHistory =
-                            (item._count?.orderItems ?? 0) > 0 ||
-                            (item.variants ?? []).some((v) => (v._count?.orderItems ?? 0) > 0);
                           return (
                             <div
                               key={item.id}
@@ -1031,9 +1077,8 @@ export default function MenuPageClient({
                                 </Link>
                                 <button
                                   onClick={() => deleteItem(item)}
-                                  disabled={hasOrderHistory}
-                                  className="p-1.5 rounded-md hover:bg-[#FEE2E2] text-muted-foreground hover:text-[#DC2626] transition-colors disabled:opacity-40 disabled:hover:bg-transparent"
-                                  title={hasOrderHistory ? "Has order history — mark unavailable instead" : "Delete item"}
+                                  className="p-1.5 rounded-md hover:bg-[#FEE2E2] text-muted-foreground hover:text-[#DC2626] transition-colors"
+                                  title="Delete item (blocked only while it is on an open order)"
                                 >
                                   <Trash2 className="w-4 h-4" />
                                 </button>

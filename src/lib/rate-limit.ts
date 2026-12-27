@@ -1,9 +1,6 @@
-// Minimal in-process rate limiter (fixed window per key). Sufficient for a
-// single-instance deployment; swap for a shared store (Redis/Upstash) when
-// running multiple replicas, otherwise each instance keeps its own counters.
-//
-// NOTE: the limiter is a defence-in-depth control, not a security boundary.
-// Authorisation and validation must always be enforced independently.
+﻿// Rate limiter. Synchronous in-memory fixed window (edge-safe, used by proxy).
+// Also exports an async Redis-backed variant for Node API routes so limits are
+// shared across replicas when REDIS_URL is configured.
 
 interface Bucket {
   count: number;
@@ -13,11 +10,6 @@ interface Bucket {
 const buckets = new Map<string, Bucket>();
 const MAX_BUCKETS = 20_000;
 
-/**
- * Drop expired buckets; if pressure persists, evict the oldest entries.
- * Never call `clear()` — that would let an attacker reset every counter by
- * flooding the limiter with unique keys.
- */
 function prune(now: number): void {
   if (buckets.size < MAX_BUCKETS) return;
   for (const [key, bucket] of buckets) {
@@ -32,7 +24,7 @@ function prune(now: number): void {
   }
 }
 
-/** Returns true when the request for `key` is within `limit` per `windowMs`. */
+/** Synchronous in-memory limiter. Safe for Edge/middleware and as fallback. */
 export function rateLimit(key: string, limit = 10, windowMs = 60_000): boolean {
   const now = Date.now();
   prune(now);
@@ -43,6 +35,35 @@ export function rateLimit(key: string, limit = 10, windowMs = 60_000): boolean {
   }
   bucket.count += 1;
   return bucket.count <= limit;
+}
+
+/**
+ * Async limiter: uses Redis when REDIS_URL is configured (shared across app
+ * replicas), otherwise falls back to the in-process limiter. Node runtime only.
+ */
+export async function rateLimitAsync(key: string, limit = 10, windowMs = 60_000): Promise<boolean> {
+  const url = process.env.REDIS_URL?.trim();
+  if (!url) return rateLimit(key, limit, windowMs);
+  try {
+    const { getRedisRateLimitClient } = await import("@/lib/redis");
+    const client = await getRedisRateLimitClient();
+    if (!client) return rateLimit(key, limit, windowMs);
+    const result = Number(
+      await client.eval(
+        `local count = redis.call('INCR', KEYS[1])
+         if count == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[2]) end
+         if count <= tonumber(ARGV[1]) then return 1 end
+         return 0`,
+        1,
+        `rl:${key}`,
+        String(limit),
+        String(windowMs)
+      )
+    );
+    return result === 1;
+  } catch {
+    return rateLimit(key, limit, windowMs);
+  }
 }
 
 /** Remaining requests in the current window (diagnostics/tests). */

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { requireRestaurantAdmin } from "@/lib/auth-guard";
 import { prisma } from "@/lib/prisma";
 import { getAdminBookableServices, startOfBusinessDay, todayInRestaurantTz } from "@/lib/db";
-import { minutesToLabel } from "@/lib/booking-time";
+import { bookingServiceName, bookingServiceType, minutesToLabel } from "@/lib/booking-time";
 import { formatCurrency, formatDateShort, cn } from "@/lib/utils";
 import { t, orderStatusLabel } from "@/lib/i18n";
 import { Card, CardContent } from "@/components/ui/card";
@@ -299,7 +299,7 @@ export default async function BookingsDashboardPage() {
             <div className="divide-y divide-border">
               {pendingBookings.map((booking) => (
                   <div key={booking.id} className="flex flex-wrap items-center gap-3 px-5 py-3">
-                    <ServiceThumb name={booking.service.name} type={booking.service.type} />
+                    <ServiceThumb name={bookingServiceName(booking)} type={bookingServiceType(booking)} />
                     <div className="flex-1 min-w-[12rem]">
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="text-sm font-medium text-foreground truncate">
@@ -311,7 +311,7 @@ export default async function BookingsDashboardPage() {
                         </span>
                       </div>
                       <p className="text-xs text-muted-foreground truncate">
-                        {booking.service.name}
+                        {bookingServiceName(booking)}
                         {booking.planName ? ` · ${booking.planName}` : ""}
                         {" · "}
                         {booking.guests} {t(lang, "guests", "जना")}
@@ -400,7 +400,7 @@ export default async function BookingsDashboardPage() {
                   href="/bookings-admin/bookings?view=awaiting-payment"
                   className="flex flex-wrap items-center gap-3 px-5 py-3 hover:bg-muted/30 transition-colors"
                 >
-                  <ServiceThumb name={booking.service.name} type={booking.service.type} />
+                  <ServiceThumb name={bookingServiceName(booking)} type={bookingServiceType(booking)} />
                   <div className="flex-1 min-w-[12rem]">
                     <div className="flex items-center gap-2 flex-wrap">
                       <p className="text-sm font-medium text-foreground truncate">
@@ -412,7 +412,7 @@ export default async function BookingsDashboardPage() {
                       </span>
                     </div>
                     <p className="text-xs text-muted-foreground truncate">
-                      {booking.service.name}
+                      {bookingServiceName(booking)}
                       {booking.planName ? ` · ${booking.planName}` : ""}
                       {" · "}
                       {booking.guests} {t(lang, "guests", "जना")}
@@ -470,7 +470,7 @@ export default async function BookingsDashboardPage() {
               <div className="divide-y divide-border">
                 {todayBookings.map((booking) => (
                     <div key={booking.id} className="flex items-center gap-3 px-5 py-3">
-                      <ServiceThumb name={booking.service.name} type={booking.service.type} />
+                      <ServiceThumb name={bookingServiceName(booking)} type={bookingServiceType(booking)} />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <p className="text-sm font-medium text-foreground truncate">
@@ -489,7 +489,7 @@ export default async function BookingsDashboardPage() {
                           </span>
                         </div>
                         <p className="text-xs text-muted-foreground truncate">
-                          {minutesToLabel(booking.startMinutes)} · {booking.service.name}
+                          {minutesToLabel(booking.startMinutes)} · {bookingServiceName(booking)}
                           {booking.planName ? ` · ${booking.planName}` : ""}
                           {" · "}
                           {booking.guests} {t(lang, "guests", "जना")}

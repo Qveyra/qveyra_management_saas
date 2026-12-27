@@ -248,7 +248,9 @@ model Order {
 model OrderItem {
   id                String           @id @default(cuid())
   orderId           String
-  menuItemId        String
+  // Nullable with SET NULL so an unused catalogue item can be deleted without
+  // losing the historical order line (menuItemName/unitPrice are snapshots).
+  menuItemId        String?
   menuItemName      String
   menuItemVariantId String?
   variantName       String?
@@ -261,8 +263,8 @@ model OrderItem {
   servedQuantity    Int              @default(0)
   cancelledReason   String?
   createdAt         DateTime         @default(now())
-  menuItem          MenuItem         @relation(fields: [menuItemId], references: [id])
-  menuItemVariant   MenuItemVariant? @relation(fields: [menuItemVariantId], references: [id])
+  menuItem          MenuItem?        @relation(fields: [menuItemId], references: [id], onDelete: SetNull)
+  menuItemVariant   MenuItemVariant? @relation(fields: [menuItemVariantId], references: [id], onDelete: SetNull)
   order             Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
   @@index([orderId])
@@ -342,7 +344,10 @@ model BookableServicePlan {
 model Booking {
   id              String               @id @default(cuid())
   restaurantId    String
-  serviceId       String
+  // Nullable with SET NULL so an unused service can be deleted without losing
+  // historical bookings (serviceName snapshots the original service name).
+  serviceId       String?
+  serviceName     String?
   tableSessionId  String?
   contactName     String
   contactPhone    String
@@ -356,13 +361,18 @@ model Booking {
   planId          String?
   planName        String?
   amount          Decimal?             @db.Decimal(10, 2)
+  // Set when the booking ends early and the admin applies the unused-time
+  // discount (unused time amount / 2). `amount` keeps the original list price.
+  chargedAmount   Decimal?             @db.Decimal(10, 2)
+  discountAmount  Decimal?             @db.Decimal(10, 2)
+  discountPercent Decimal?             @db.Decimal(5, 2)
   // Set when the booking is marked completed/paid. Revenue reporting uses this
   // timestamp so a booking only counts once the money has actually been taken.
   paidAt          DateTime?
   createdAt       DateTime             @default(now())
   updatedAt       DateTime             @updatedAt
   restaurant      Restaurant           @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  service         BookableService      @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  service         BookableService?     @relation(fields: [serviceId], references: [id], onDelete: SetNull)
   plan            BookableServicePlan? @relation(fields: [planId], references: [id], onDelete: SetNull)
   tableSession    TableSession?        @relation(fields: [tableSessionId], references: [id], onDelete: SetNull)
   payment         Payment?

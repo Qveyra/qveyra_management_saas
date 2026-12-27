@@ -1,10 +1,10 @@
-import NextAuth from "next-auth";
+﻿import NextAuth from "next-auth";
 import type { Session } from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import { prisma } from "@/lib/prisma";
-import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { authConfig } from "@/auth.config";
+import { hashPassword, needsPasswordRehash, verifyPassword } from "@/lib/password";
 import {
   clearEmailLoginFailures,
   isEmailLoginLocked,
@@ -45,10 +45,20 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
             return null;
           }
 
-          const isValid = await bcrypt.compare(password, user.passwordHash);
+          const isValid = await verifyPassword(password, user.passwordHash);
           if (!isValid) {
             await recordEmailLoginFailure(emailKey);
             return null;
+          }
+
+          // Opportunistic rehash: upgrade legacy bcrypt (or weak formats) on successful login.
+          if (needsPasswordRehash(user.passwordHash)) {
+            try {
+              const nextHash = await hashPassword(password);
+              await prisma.user.update({ where: { id: user.id }, data: { passwordHash: nextHash } });
+            } catch {
+              // Non-fatal: login already succeeded.
+            }
           }
 
           await clearEmailLoginFailures(emailKey);

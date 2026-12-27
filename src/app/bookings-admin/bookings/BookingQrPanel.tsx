@@ -31,9 +31,13 @@ interface ServicePlan {
 interface Service {
   id: string;
   name: string;
-  type: "ROOM" | "POOL" | "TABLE_GAME" | "ADVENTURE" | "OTHER";
+  type: string;
   price: string;
   capacity: number;
+  venueCount?: number;
+  slotDurationMinutes?: number;
+  openingMinutes?: number;
+  closingMinutes?: number;
   isActive: boolean;
   isBookable: boolean;
   plans?: ServicePlan[];

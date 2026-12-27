@@ -83,16 +83,28 @@ export async function DELETE(
 
   const existing = await prisma.bookableServicePlan.findFirst({
     where: { id: planId, serviceId: id },
-    select: { id: true, _count: { select: { bookings: true } } },
+    select: { id: true, name: true },
   });
   if (!existing) return NextResponse.json({ error: "Plan not found" }, { status: 404 });
-  if (existing._count.bookings > 0) {
+
+  // Active bookings still rely on this plan; past bookings keep their planName
+  // snapshot and can stay when the plan is deleted.
+  const activeBookings = await prisma.booking.count({
+    where: { planId, status: { in: ["PENDING", "ACCEPTED"] } },
+  });
+  if (activeBookings > 0) {
     return NextResponse.json(
-      { error: "This plan has booking history. Hide it instead of deleting." },
+      { error: "This plan has active bookings. Hide it instead of deleting." },
       { status: 400 }
     );
   }
 
-  await prisma.bookableServicePlan.delete({ where: { id: planId } });
+  await prisma.$transaction(async (tx) => {
+    await tx.booking.updateMany({
+      where: { planId },
+      data: { planId: null, planName: existing.name },
+    });
+    await tx.bookableServicePlan.delete({ where: { id: planId } });
+  });
   return NextResponse.json({ success: true });
 }

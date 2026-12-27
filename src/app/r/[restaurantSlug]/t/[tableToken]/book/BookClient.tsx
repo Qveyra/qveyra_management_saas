@@ -6,7 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { t, orderStatusLabel } from "@/lib/i18n";
 import { useToast } from "@/components/ui/toast";
 import { useCustomerLanguage, LanguageToggle } from "@/hooks/use-customer-lang";
-import { minutesToLabel, timeOptions } from "@/lib/booking-time";
+import { bookingServiceName, bookingServiceType, minutesToLabel, timeOptions } from "@/lib/booking-time";
 import { ArrowLeft, BedDouble, Waves, Gamepad2, Mountain, Package, Loader2, CalendarDays, Users, Phone, StickyNote, History, Info, BadgeCheck } from "lucide-react";
 
 interface Restaurant {
@@ -47,6 +47,27 @@ interface Slot {
   endMinutes: number;
   startLabel: string;
   endLabel: string;
+  bookedVenues: number;
+  venueCount: number;
+  remainingVenues: number;
+  bookedGuests: number;
+  maxGuests: number;
+  isFull: boolean;
+  isPast: boolean;
+}
+
+interface SlotSummary {
+  totalSlots: number;
+  fullSlots: number;
+  freeSlots: number;
+  venueCount: number;
+  capacity: number;
+  maxGuests: number;
+  bookedGuests: number;
+  unitEn: string;
+  unitNep: string;
+  ruleEn: string;
+  ruleNep: string;
 }
 
 interface MyBooking {
@@ -60,7 +81,8 @@ interface MyBooking {
   status: string;
   planName: string | null;
   amount: string | null;
-  service: { name: string; type: string };
+  service?: { name: string; type: string } | null;
+  serviceName?: string | null;
 }
 
 interface Props {
@@ -121,6 +143,7 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
     return `${d.getFullYear()}-${m}-${day}`;
   });
   const [slots, setSlots] = React.useState<Slot[]>([]);
+  const [slotSummary, setSlotSummary] = React.useState<SlotSummary | null>(null);
   const [slotsLoading, setSlotsLoading] = React.useState(false);
   const [chosenSlot, setChosenSlot] = React.useState<Slot | null>(null);
   const [startMinutes, setStartMinutes] = React.useState<number | null>(
@@ -184,13 +207,26 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
     fixedPlanDuration == null ||
     (startMinutes != null && startMinutes + fixedPlanDuration <= closingMinutes);
 
+  // Show fullness for the customer's custom start/end selection even when it
+  // does not line up exactly with a preset slot button.
+  const customRangeFull = React.useMemo(() => {
+    if (isRoom || isLongPlan || startMinutes == null || endMinutes == null) return false;
+    return slots.some(
+      (s) =>
+        (s.isFull || s.isPast) &&
+        s.startMinutes < endMinutes &&
+        s.endMinutes > startMinutes
+    );
+  }, [isRoom, isLongPlan, startMinutes, endMinutes, slots]);
+
   const timeSelectionValid = isLongPlan
     ? true
     : isRoom
-    ? !!chosenSlot
+    ? !!chosenSlot && !chosenSlot.isFull && !chosenSlot.isPast
     : startMinutes != null &&
       endMinutes != null &&
       planFitsHours &&
+      !customRangeFull &&
       startMinutes >= openingMinutes &&
       endMinutes <= closingMinutes &&
       endMinutes - startMinutes >= 30;
@@ -206,8 +242,10 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
       if (!res.ok) throw new Error();
       const data = await res.json();
       setSlots(data.slots ?? []);
+      setSlotSummary(data.summary ?? null);
     } catch {
       setSlots([]);
+      setSlotSummary(null);
       toast({ title: t(lang, "Could not load slots", "स्लट लोड गर्न सकिएन"), variant: "destructive" });
     } finally {
       setSlotsLoading(false);
@@ -226,7 +264,10 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
     setEndMinutes(Math.min(s.openingMinutes + Math.max(30, duration), s.closingMinutes));
     const longPlan = (firstPlan?.durationMinutes ?? 0) > 1440;
     if (s.isBookable && !readOnly && !longPlan) loadSlots(s.id, date);
-    else setSlots([]);
+    else {
+      setSlots([]);
+      setSlotSummary(null);
+    }
   };
 
   // Load availability for a QR-preselected service once, after mount. Deferred
@@ -628,17 +669,37 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
                     </div>
                   ) : (
                     <div className="space-y-2">
-                      <label className="text-xs font-medium text-muted-foreground">{t(lang, "Available time", "उपलब्ध समय")}</label>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <label className="text-xs font-medium text-muted-foreground">{t(lang, "Slots & occupancy", "स्लट र उपलब्धता")}</label>
+                        {slotSummary && !slotsLoading && (
+                          <span className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                            slotSummary.freeSlots === 0
+                              ? "bg-[#FEE2E2] text-[#DC2626]"
+                              : "bg-primary/10 text-primary-text"
+                          }`}>
+                            {t(
+                              lang,
+                              `${slotSummary.fullSlots} of ${slotSummary.totalSlots} slots full · ${slotSummary.bookedGuests}/${slotSummary.maxGuests} guests`,
+                              `${slotSummary.totalSlots} मध्ये ${slotSummary.fullSlots} स्लट भरिए · ${slotSummary.bookedGuests}/${slotSummary.maxGuests} जना`
+                            )}
+                          </span>
+                        )}
+                      </div>
+                      {slotSummary && (
+                        <p className="text-[11px] text-muted-foreground">
+                          {lang === "NE" ? slotSummary.ruleNep : slotSummary.ruleEn}
+                        </p>
+                      )}
                       {slotsLoading ? (
                         <div className="flex items-center justify-center py-6 text-muted-foreground"><Loader2 className="w-5 h-5 animate-spin" /></div>
                       ) : slots.length === 0 ? (
                         <p className="text-sm text-muted-foreground bg-muted/40 rounded-lg px-3 py-4 text-center">
                           {isRoom
-                            ? t(lang, "No slots free on this date", "यस मितिमा कुनै समय खाली छैन")
+                            ? t(lang, "No slots available on this date", "यस मितिमा कुनै स्लट उपलब्ध छैन")
                             : t(
                                 lang,
-                                "No preset slots are free on this date. You can still pick a custom time below.",
-                                "यस मितिमा पूर्वनिर्धारित समय खाली छैन। तल आफ्नो समय छान्न सक्नुहुन्छ।"
+                                "No preset slots on this date. You can still pick a custom time below.",
+                                "यस मितिमा पूर्वनिर्धारित स्लट छैन। तल आफ्नो समय छान्न सक्नुहुन्छ।"
                               )}
                         </p>
                       ) : (
@@ -647,21 +708,49 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
                             const active = isRoom
                               ? chosenSlot?.startMinutes === s.startMinutes
                               : startMinutes === s.startMinutes && endMinutes === s.endMinutes;
+                            const unavailable = s.isFull || s.isPast;
+                            const fullText = s.isPast
+                              ? t(lang, "Passed", "बित्यो")
+                              : t(lang, "Full", "भरियो");
                             return (
                               <button
                                 key={s.startMinutes}
+                                type="button"
+                                disabled={unavailable}
+                                title={
+                                  unavailable
+                                    ? fullText
+                                    : t(
+                                        lang,
+                                        `${s.remainingVenues} of ${s.venueCount} ${slotSummary?.unitEn ?? "slots"} left · ${s.bookedGuests}/${s.maxGuests} guests`,
+                                        `${s.venueCount} मध्ये ${s.remainingVenues} खाली · ${s.bookedGuests}/${s.maxGuests} जना`
+                                      )
+                                }
                                 onClick={() => {
                                   setChosenSlot(s);
                                   setStartMinutes(s.startMinutes);
                                   setEndMinutes(s.endMinutes);
                                 }}
                                 className={`px-3 py-1.5 rounded-lg text-sm font-medium border transition-colors ${
-                                  active
+                                  unavailable
+                                    ? "border-border bg-muted/60 text-muted-foreground/60 line-through cursor-not-allowed opacity-70"
+                                    : active
                                     ? "bg-primary text-primary-foreground border-orange-500"
-                                    : "border-border text-muted-foreground hover:border-orange-300"
+                                    : "border-border text-foreground hover:border-orange-300"
                                 }`}
                               >
-                                {s.startLabel}–{s.endLabel}
+                                <span>{s.startLabel}–{s.endLabel}</span>
+                                <span className={`ml-1.5 text-[10px] font-semibold ${
+                                  unavailable ? "text-[#DC2626]" : s.remainingVenues <= 1 ? "text-[#B45309]" : "text-primary-text"
+                                }`}>
+                                  {unavailable
+                                    ? fullText
+                                    : t(
+                                        lang,
+                                        `${s.remainingVenues}/${s.venueCount} left`,
+                                        `${s.remainingVenues}/${s.venueCount} खाली`
+                                      )}
+                                </span>
                               </button>
                             );
                           })}
@@ -741,6 +830,15 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
                                 )}
                             </p>
                           )}
+                          {planFitsHours && customRangeFull && (
+                            <p className="text-xs text-[#DC2626] bg-red-50 border border-red-100 rounded-lg px-3 py-2">
+                              {t(
+                                lang,
+                                "This time is already full for the selected slot. Please choose another available time.",
+                                "छानिएको समयमा यो स्लट भरिएको छ। कृपया अर्को उपलब्ध समय छान्नुहोस्।"
+                              )}
+                            </p>
+                          )}
                         </>
                       )}
                     </div>
@@ -816,7 +914,7 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
                 <p className="text-sm text-muted-foreground text-center py-4">{t(lang, "No bookings found for this phone.", "यस फोनको कुनै बुकिङ फेला परेन।")}</p>
               ) : (
                 myBookings.map((b) => {
-                  const Icon = typeIcon(b.service.type);
+                  const Icon = typeIcon(bookingServiceType(b));
                   const statusMap: Record<string, string> = {
                     PENDING: "bg-[#FEF3C7] text-[#B45309]",
                     ACCEPTED: "bg-[#DCFCE7] text-[#15803D]",
@@ -829,7 +927,7 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
                       <div className="w-9 h-9 rounded-lg bg-muted text-primary-text flex items-center justify-center shrink-0"><Icon className="w-4 h-4" /></div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
-                          <p className="font-medium text-foreground text-sm truncate">{b.service.name}</p>
+                          <p className="font-medium text-foreground text-sm truncate">{bookingServiceName(b)}</p>
                           <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${statusMap[b.status] ?? "bg-muted"}`}>
                             {orderStatusLabel(b.status, lang)}
                           </span>

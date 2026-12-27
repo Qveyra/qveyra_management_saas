@@ -1,4 +1,4 @@
-import { notFound } from "next/navigation";
+﻿import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getRestaurantBySlug, getPublicMenu, getBookableServices } from "@/lib/db";
 import type { Metadata } from "next";
@@ -9,7 +9,7 @@ import { QrCode, Utensils, Languages, CalendarCheck, CheckCircle2, MapPin, Phone
 
 interface Props {
   params: Promise<{ restaurantSlug: string }>;
-  searchParams: Promise<{ lang?: string; booked?: string }>;
+  searchParams: Promise<{ lang?: string; booked?: string; view?: string }>;
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
@@ -40,9 +40,12 @@ function foodTypeBadge(type: string | null | undefined) {
 
 export default async function SlugMenuPage({ params, searchParams }: Props) {
   const { restaurantSlug } = await params;
-  const { lang: langParam, booked } = await searchParams;
+  const { lang: langParam, booked, view } = await searchParams;
   const lang = langParam === "NEP" ? "NEP" : "EN";
-  const toggleHref = lang === "NEP" ? `/r/${restaurantSlug}` : `/r/${restaurantSlug}?lang=NEP`;
+  const viewOnly = view === "1";
+  const toggleHref = lang === "NEP"
+    ? `/r/${restaurantSlug}${viewOnly ? "?view=1" : ""}`
+    : `/r/${restaurantSlug}?lang=NEP${viewOnly ? "&view=1" : ""}`;
 
   const restaurant = await getRestaurantBySlug(restaurantSlug);
   if (!restaurant) notFound();
@@ -251,7 +254,7 @@ export default async function SlugMenuPage({ params, searchParams }: Props) {
             </div>
           )}
 
-          {showBooking && (
+          {showBooking && !viewOnly && (
             <Link
               href={`/r/${restaurantSlug}/book`}
               className="flex items-center justify-center gap-3 rounded-2xl border border-primary/20 bg-primary/10 p-5 font-semibold text-primary-text hover:bg-primary/15 transition-all shadow-sm min-h-[88px]"
@@ -305,9 +308,35 @@ export default async function SlugMenuPage({ params, searchParams }: Props) {
                   : null;
                 const displayPrice = lowestPlan ?? service.price.toNumber();
                 return (
+                  viewOnly ? (
+                    <div key={service.id} className="bg-card/95 rounded-2xl shadow-sm border border-border flex overflow-hidden">
+                      {service.imageUrl ? (
+                        <img src={service.imageUrl} alt={service.name} className="w-28 sm:w-32 min-h-[120px] object-cover shrink-0" loading="lazy" decoding="async" />
+                      ) : (
+                        <div className="w-24 sm:w-28 min-h-[120px] shrink-0 bg-gradient-to-br from-primary/15 via-primary/8 to-muted flex items-center justify-center">
+                          <CalendarCheck className="w-8 h-8 text-primary-text" strokeWidth={1.6} />
+                        </div>
+                      )}
+                      <div className="flex-1 p-4 flex flex-col justify-between min-w-0">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap mb-1">
+                            <p className="font-semibold text-foreground leading-snug">{service.name}</p>
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-primary/10 text-primary-text">
+                              {t(lang, "View only", "हेर्न मात्र")}
+                            </span>
+                          </div>
+                          {service.description && <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{service.description}</p>}
+                        </div>
+                        <p className="font-bold text-primary-text text-base mt-3">
+                          {lowestPlan != null && <span className="text-[11px] font-normal text-muted-foreground mr-1">{t(lang, "From", "देखि")}</span>}
+                          {formatCurrency(displayPrice, restaurant.currency)}
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
                   <Link key={service.id} href={`/r/${restaurantSlug}/book?service=${service.id}`} className="bg-card/95 rounded-2xl shadow-sm border border-border flex overflow-hidden menu-card-hover">
                     {service.imageUrl ? (
-                      <img src={service.imageUrl} alt={service.name} className="w-28 sm:w-32 min-h-[120px] object-cover shrink-0" loading="lazy" />
+                      <img src={service.imageUrl} alt={service.name} className="w-28 sm:w-32 min-h-[120px] object-cover shrink-0" loading="lazy" decoding="async" />
                     ) : (
                       <div className="w-24 sm:w-28 min-h-[120px] shrink-0 bg-gradient-to-br from-primary/15 via-primary/8 to-muted flex items-center justify-center">
                         <CalendarCheck className="w-8 h-8 text-primary-text" strokeWidth={1.6} />
@@ -336,6 +365,7 @@ export default async function SlugMenuPage({ params, searchParams }: Props) {
                       </div>
                     </div>
                   </Link>
+                  )
                 );
               })}
             </div>

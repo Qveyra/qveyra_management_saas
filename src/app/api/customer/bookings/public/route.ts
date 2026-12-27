@@ -67,6 +67,7 @@ export async function POST(req: Request) {
         bookingDate,
         startMinutes,
         durationMinutes,
+        guests,
       });
       if (!timeCheck.ok) {
         return apiError(timeCheck.error, 409, { requestId });

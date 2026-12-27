@@ -18,6 +18,7 @@ import { Loader2, Save, Percent, Languages, CalendarCheck, Palette, Check } from
 import { LANGUAGE_OPTIONS, t } from "@/lib/i18n";
 import { BRAND_PALETTES } from "@/lib/brand";
 import { cn } from "@/lib/utils";
+import CustomerQrCard from "@/components/admin/CustomerQrCard";
 
 const settingsSchema = z.object({
   name: z.string().min(1, "Name is required"),
@@ -404,6 +405,8 @@ export default function SettingsClient({ restaurant, redirectTo = "/admin", capa
         </CardContent>
       </Card>
     </form>
+
+      <CustomerQrCard slug={restaurant.slug} name={restaurant.name} language={lang} />
 
       <Card>
         <CardHeader>

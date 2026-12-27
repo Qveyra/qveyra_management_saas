@@ -96,15 +96,33 @@ export async function DELETE(
 
   const existing = await prisma.bookableService.findFirst({
     where: { id, restaurantId },
-    include: { _count: { select: { bookings: true } } },
+    select: { id: true, name: true },
   });
   if (!existing) return NextResponse.json({ error: "Service not found" }, { status: 404 });
-  if (existing._count.bookings > 0) {
+
+  // Only currently active bookings (PENDING/ACCEPTED) mean the service is still
+  // in use. Completed/rejected/cancelled bookings stay in history with a service
+  // name snapshot and a SET NULL foreign key, so unused services can be deleted.
+  const activeBookings = await prisma.booking.count({
+    where: { serviceId: id, status: { in: ["PENDING", "ACCEPTED"] } },
+  });
+  if (activeBookings > 0) {
     return NextResponse.json(
-      { error: "This service has booking history. Deactivate it instead of deleting." },
+      { error: "This service has active bookings. Deactivate it instead of deleting." },
       { status: 400 }
     );
   }
-  await prisma.bookableService.delete({ where: { id } });
+
+  await prisma.$transaction(async (tx) => {
+    await tx.booking.updateMany({
+      where: { serviceId: id, serviceName: null },
+      data: { serviceName: existing.name },
+    });
+    await tx.booking.updateMany({
+      where: { serviceId: id },
+      data: { serviceId: null },
+    });
+    await tx.bookableService.delete({ where: { id } });
+  });
   return NextResponse.json({ success: true });
 }

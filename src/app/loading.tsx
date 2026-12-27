@@ -1,9 +1,13 @@
 export default function Loading() {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-muted/40">
-      <div className="flex flex-col items-center gap-3">
-        <div className="w-10 h-10 rounded-full border-4 border-[#DDD6FE] border-t-orange-500 animate-spin" />
-        <p className="text-sm text-muted-foreground">Loading…</p>
+    <div className="min-h-screen app-canvas px-4 py-5" aria-busy="true" aria-label="Loading page">
+      <div className="mx-auto max-w-5xl space-y-5">
+        <div className="h-16 rounded-2xl bg-card/80 border border-border animate-pulse" />
+        <div className="h-36 rounded-3xl bg-card/80 border border-border animate-pulse" />
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="h-36 rounded-2xl bg-card/80 border border-border animate-pulse" />
+          <div className="h-36 rounded-2xl bg-card/80 border border-border animate-pulse" />
+        </div>
       </div>
     </div>
   );

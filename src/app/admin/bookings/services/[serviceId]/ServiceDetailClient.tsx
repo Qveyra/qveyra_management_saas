@@ -805,15 +805,14 @@ export default function ServiceDetailClient({ service: initialService, recentBoo
         <h2 className="text-sm font-semibold text-foreground">{tr("Danger zone", "खतरा क्षेत्र")}</h2>
         <p className="text-xs text-muted-foreground mt-1">
           {tr(
-            "Deleting a service also removes its pricing plans. Services with booking history cannot be deleted — hide them instead.",
-            "सेवा मेट्दा यसका मूल्य योजनाहरू पनि मेटिन्छन्। बुकिङ इतिहास भएका सेवा मेट्न सकिँदैन — लुकाउनुहोस्।"
+            "Deleting a service also removes its pricing plans. A service can only be deleted when it has no active bookings; past booking history is preserved.",
+            "सेवा मेट्दा यसका मूल्य योजनाहरू पनि मेटिन्छन्। सक्रिय बुकिङ नभएको सेवा मात्र मेट्न सकिन्छ; पुरानो बुकिङ इतिहास सुरक्षित रहन्छ।"
           )}
         </p>
         <button
           onClick={deleteService}
-          disabled={deletingService || (service._count?.bookings ?? 0) > 0}
+          disabled={deletingService}
           className="mt-3 flex items-center gap-2 px-3 py-2 rounded-lg border border-[#FECACA] text-sm font-medium text-[#DC2626] hover:bg-[#FEE2E2] disabled:opacity-40"
-          title={(service._count?.bookings ?? 0) > 0 ? tr("This service has booking history", "यो सेवामा बुकिङ इतिहास छ") : undefined}
         >
           {deletingService ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
           {tr("Delete this service", "यो सेवा मेट्नुहोस्")}

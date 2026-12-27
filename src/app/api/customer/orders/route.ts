@@ -1,11 +1,11 @@
-import { NextResponse } from "next/server";
+﻿import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { createOrder } from "@/lib/db";
 import { findSessionByTableToken, findMovedSession } from "@/lib/customer-access";
 import { loadOperationalRestaurant, getEffectiveAccess, canOrder } from "@/lib/plans";
 import { apiError, handleRouteError, readJson } from "@/lib/api";
-import { rateLimit, clientIp } from "@/lib/rate-limit";
+import { rateLimitAsync, clientIp } from "@/lib/rate-limit";
 import { newRequestId } from "@/lib/logger";
 
 const orderSchema = z.object({
@@ -38,7 +38,7 @@ export async function POST(req: Request) {
 
   try {
     // Customer endpoint — no auth required, but we validate everything server-side.
-    if (!rateLimit(`order:${clientIp(req)}`, 20, 60_000)) {
+    if (!(await rateLimitAsync(`order:${clientIp(req)}`, 20, 60_000))) {
       return apiError("Too many attempts. Try again in a minute.", 429, { requestId });
     }
 
