@@ -75,6 +75,7 @@ model Restaurant {
   bookings               Booking[]
   payments               Payment[]
   reviews                Review[]
+  customers              BusinessCustomer[]
 
   @@index([slug])
 }
@@ -212,7 +213,7 @@ model Order {
   id                  String       @id @default(cuid())
   orderNumber         Int
   restaurantId        String
-  tableSessionId      String
+  tableSessionId      String?
   /**
    * Snapshot of the table at the moment the order was placed. Survives table transfers and keeps historical reporting accurate.
    */
@@ -220,6 +221,8 @@ model Order {
   tableNumber         Int?
   customerToken       String
   source              OrderSource  @default(CUSTOMER)
+  customerId          String?
+  deliveryAddress     String?
   status              OrderStatus  @default(PENDING)
   statusChangedAt     DateTime     @default(now())
   subtotal            Decimal      @default(0) @db.Decimal(10, 2)
@@ -231,7 +234,8 @@ model Order {
   createdAt           DateTime     @default(now())
   updatedAt           DateTime     @updatedAt
   restaurant          Restaurant   @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  tableSession        TableSession @relation(fields: [tableSessionId], references: [id], onDelete: Cascade)
+  customer            BusinessCustomer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  tableSession        TableSession? @relation(fields: [tableSessionId], references: [id], onDelete: SetNull)
   orderItems          OrderItem[]
 
   @@unique([restaurantId, orderNumber])
@@ -243,6 +247,27 @@ model Order {
   @@index([customerToken])
   @@index([restaurantId, status, statusChangedAt])
   @@index([restaurantId, createdAt])
+  @@index([customerId, createdAt])
+}
+
+model BusinessCustomer {
+  id           String          @id @default(cuid())
+  restaurantId String
+  name         String
+  phone        String
+  email        String?
+  address      String?
+  notes        String?
+  isActive     Boolean         @default(true)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  restaurant   Restaurant      @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  orders       Order[]
+  bookings     Booking[]
+
+  @@unique([restaurantId, phone])
+  @@index([restaurantId, name])
+  @@index([restaurantId, isActive])
 }
 
 model OrderItem {
@@ -349,6 +374,8 @@ model Booking {
   serviceId       String?
   serviceName     String?
   tableSessionId  String?
+  customerId      String?
+  source          BookingSource        @default(CUSTOMER)
   contactName     String
   contactPhone    String
   note            String?
@@ -375,6 +402,7 @@ model Booking {
   service         BookableService?     @relation(fields: [serviceId], references: [id], onDelete: SetNull)
   plan            BookableServicePlan? @relation(fields: [planId], references: [id], onDelete: SetNull)
   tableSession    TableSession?        @relation(fields: [tableSessionId], references: [id], onDelete: SetNull)
+  customer        BusinessCustomer?    @relation(fields: [customerId], references: [id], onDelete: SetNull)
   payment         Payment?
 
   @@index([restaurantId])
@@ -382,6 +410,7 @@ model Booking {
   @@index([restaurantId, bookingDate])
   @@index([restaurantId, status])
   @@index([serviceId, bookingDate, status])
+  @@index([customerId, createdAt])
 }
 
 // Product reviews are shared across the whole platform: a rating written from
@@ -461,6 +490,13 @@ enum OrderItemStatus {
 enum OrderSource {
   CUSTOMER
   WAITER
+  REMOTE_CUSTOMER
+}
+
+enum BookingSource {
+  CUSTOMER
+  REMOTE_CUSTOMER
+  ADMIN
 }
 
 enum TableSessionStatus {

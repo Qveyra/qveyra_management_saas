@@ -6,7 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { t } from "@/lib/i18n";
-import { Copy, Download, Eye, QrCode } from "lucide-react";
+import { Copy, Download, Eye, Printer, QrCode } from "lucide-react";
 
 interface Props {
   slug: string;
@@ -53,7 +53,7 @@ function drawCenteredText(
 }
 
 /**
- * Customer-facing, view-only QR available in Settings for every business.
+ * Stable catalogue QR available in Settings for every business.
  * It points to the public business page (/r/[slug]) which shows the catalogue
  * and bookings together in read-only mode, including catalogue-only businesses.
  * No ordering or booking behaviour is changed.
@@ -66,8 +66,8 @@ export default function CustomerQrCard({ slug, name, language = "EN" }: Props) {
     () => ""
   );
   const [downloading, setDownloading] = React.useState(false);
-  const publicUrl = origin ? `${origin}/r/${slug}?view=1` : "";
-  const displayUrl = origin ? `/r/${slug}?view=1` : "";
+  const publicUrl = origin ? `${origin}/r/${slug}` : "";
+  const displayUrl = origin ? `/r/${slug}` : "";
 
   const copyLink = async () => {
     if (!publicUrl) return;
@@ -187,11 +187,11 @@ export default function CustomerQrCard({ slug, name, language = "EN" }: Props) {
   };
 
   return (
-    <Card>
+    <Card id="catalogue-qr">
       <CardHeader>
         <CardTitle className="text-base flex items-center gap-2">
           <QrCode className="w-4 h-4 text-primary-text" />
-          {t(language, "Customer-facing QR", "ग्राहकका लागि QR")}
+          {t(language, "Catalogue QR Code", "क्याटलग QR कोड")}
         </CardTitle>
       </CardHeader>
       <CardContent>
@@ -208,14 +208,14 @@ export default function CustomerQrCard({ slug, name, language = "EN" }: Props) {
               <Eye className="w-4 h-4 text-primary-text shrink-0" />
               {t(
                 language,
-                "One QR for your catalogue and bookings in view-only mode",
+                "One permanent QR for your public catalogue",
                 "क्याटलग र बुकिङ एकै ठाउँमा केवल हेर्नका लागि एउटा QR"
               )}
             </p>
             <p className="text-xs text-muted-foreground">
               {t(
                 language,
-                "Works for every business, including catalogue-only pages. Scanning opens your public business page; customers can browse without placing orders or changing bookings.",
+                "Works without tables, including catalogue-only businesses. The link stays the same when you update catalogue items.",
                 "क्याटलग मात्र भएका व्यवसायका लागि पनि काम गर्छ। स्क्यान गर्दा तपाईंको सार्वजनिक पेज खुल्छ, जहाँ ग्राहकले अर्डर वा बुकिङ नगरी हेर्न मात्र सक्छन्।"
               )}
             </p>
@@ -237,6 +237,10 @@ export default function CustomerQrCard({ slug, name, language = "EN" }: Props) {
                 {downloading
                   ? t(language, "Generating…", "बनाउँदै…")
                   : t(language, "Download QR", "QR डाउनलोड गर्नुहोस्")}
+              </Button>
+              <Button type="button" variant="outline" onClick={() => window.print()} disabled={!publicUrl} size="sm">
+                <Printer className="w-4 h-4 mr-1.5" />
+                {t(language, "Print QR", "QR प्रिन्ट")}
               </Button>
               <Button
                 type="button"

@@ -28,6 +28,13 @@ export interface SessionOrder {
   orderItems: SessionOrderItem[];
 }
 
+/** A session can close only after every accepted order and item is resolved. */
+export function isSessionCheckoutEligible(orders: Array<{ status: string; orderItems: Array<{ status: string }> }>): boolean {
+  return orders.every((order) => order.status === "REJECTED" || (
+    order.status === "COMPLETED" && order.orderItems.every((item) => item.status === "SERVED" || item.status === "CANCELLED")
+  ));
+}
+
 export interface SessionItem extends SessionOrderItem {
   orderId: string;
   orderNumber: number;

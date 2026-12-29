@@ -430,6 +430,7 @@ export default function OrdersClient({ sessions, restaurant, focusSessionId }: P
           tableNumber={billFor.session.table.tableNumber}
           isClosed={billFor.session.status === "CLOSED"}
           ordersCount={billFor.session.orders.length}
+          unfinishedOrders={billFor.session.orders.filter((order) => order.status !== "COMPLETED" && order.status !== "REJECTED").length}
           bill={billFor.bill}
           currency={restaurant?.currency ?? "NPR"}
           lang={lang}

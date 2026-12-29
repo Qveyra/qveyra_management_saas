@@ -100,6 +100,7 @@ export function isAdminRouteAllowed(pathname: string, ctx: AdminAccessContext): 
   if (p === "/admin/service" || p.startsWith("/admin/service/")) return canTakeOrders(ctx);
   if (p === "/admin/bookings" || p.startsWith("/admin/bookings/")) return canBookings(ctx);
   if (p === "/admin/revenue" || p.startsWith("/admin/revenue/")) return canSeeRevenue(ctx);
+  if (p === "/admin/customers" || p.startsWith("/admin/customers/")) return canManageOrders(ctx) || canBookings(ctx);
   // Unknown admin page: allow shell to render 404 rather than leaking feature data.
   return true;
 }

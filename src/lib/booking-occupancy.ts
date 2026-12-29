@@ -9,8 +9,7 @@
  * A party larger than `capacity` uses multiple venues
  * (`ceil(guests / capacity)`), so a resort room, pool table, game table,
  * saloon chair or fitness station all follow the same safe capacity rule.
- * Multi-day memberships (duration > 1440) are sold per plan and do not occupy
- * an hourly slot.
+ * Booking intervals are compared in full, including multi-day reservations.
  */
 
 import { minutesToLabel, RESTAURANT_TIMEZONE_OFFSET_MS } from "@/lib/booking-time";
@@ -154,7 +153,6 @@ export function computeSlotOccupancy(input: {
   const nowUtcMs = now.getTime() + RESTAURANT_TIMEZONE_OFFSET_MS;
 
   const occupying = bookings
-    .filter((b) => b.durationMinutes <= 1440)
     .map((b) => ({
       start: dateToUtcMinutes(b.bookingDate, b.startMinutes),
       end: dateToUtcMinutes(b.bookingDate, b.startMinutes + b.durationMinutes),
@@ -232,7 +230,6 @@ export function checkRangeCapacity(input: {
   const rangeStart = dateToUtcMinutes(bookingDate, startMinutes);
   const rangeEnd = rangeStart + durationMinutes * 60_000;
   const overlaps = bookings
-    .filter((b) => b.durationMinutes <= 1440)
     .map((b) => ({
       start: dateToUtcMinutes(b.bookingDate, b.startMinutes),
       end: dateToUtcMinutes(b.bookingDate, b.startMinutes + b.durationMinutes),

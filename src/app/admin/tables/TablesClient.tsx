@@ -37,7 +37,7 @@ interface Props {
 
 const getAppUrl = () => {
   if (typeof window !== "undefined") return window.location.origin;
-  return process.env.NEXT_PUBLIC_APP_URL || "http://localhost:3000";
+  return process.env.NEXT_PUBLIC_APP_URL || "";
 };
 
 // ─── QR poster helpers ─────────────────────────────────────────────────────────
@@ -246,19 +246,19 @@ export default function TablesClient({ tables, restaurantSlug, restaurantName, l
   };
 
   const deleteTable = async (id: string, num: number) => {
-    if (!confirm(t(lang, `Delete Table ${num}? This will close all active sessions.`, `टेबल ${num} मेट्ने हो? यसले सबै चालू सेसनहरू बन्द गर्नेछ।`))) return;
+    if (!confirm(t(lang, `Delete Table ${num}? Tables with session history cannot be deleted.`, `टेबल ${num} मेट्ने हो? सेसन इतिहास भएका टेबल मेट्न सकिँदैन।`))) return;
     setDeletingId(id);
-    await fetch(`/api/admin/tables/${id}`, { method: "DELETE" });
+    const response = await fetch(`/api/admin/tables/${id}`, { method: "DELETE" });
     setDeletingId(null);
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      toast({ title: body.error || t(lang, "Could not delete table", "टेबल मेट्न सकिएन"), variant: "destructive" });
+      return;
+    }
     toast({ title: `${t(lang, "Table", "टेबल")} ${num} ${t(lang, "deleted", "मेटियो")}`, variant: "success" });
     startTransition(() => router.refresh());
   };
 
-  const closeSession = async (tableId: string) => {
-    await fetch(`/api/admin/tables/${tableId}/close-session`, { method: "POST" });
-    toast({ title: t(lang, "Table session closed", "टेबल सेसन बन्द भयो"), variant: "success" });
-    startTransition(() => router.refresh());
-  };
   const toggleCharge = async (tableId: string, key: "applyTax" | "applyServiceCharge", value: boolean) => {
     await fetch(`/api/admin/tables/${tableId}/session-charges`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ [key]: value }) });
     startTransition(() => router.refresh());
@@ -394,10 +394,10 @@ export default function TablesClient({ tables, restaurantSlug, restaurantName, l
                         size="sm"
                         variant="outline"
                         className="text-xs text-primary-text border-primary/20"
-                        onClick={() => closeSession(table.id)}
+                        onClick={() => router.push(`/admin/service/${table.id}`)}
                       >
                         <RefreshCw className="w-3 h-3 mr-1" />
-                        {t(lang, "New Session", "नयाँ सेसन")}
+                        {t(lang, "Checkout", "चेकआउट")}
                       </Button>
                     )}
                     <Button

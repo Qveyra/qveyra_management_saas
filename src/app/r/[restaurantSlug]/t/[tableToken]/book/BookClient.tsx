@@ -6,7 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { t, orderStatusLabel } from "@/lib/i18n";
 import { useToast } from "@/components/ui/toast";
 import { useCustomerLanguage, LanguageToggle } from "@/hooks/use-customer-lang";
-import { bookingServiceName, bookingServiceType, minutesToLabel, timeOptions } from "@/lib/booking-time";
+import { bookingServiceName, bookingServiceType, minutesToLabel, restaurantDate, timeOptions } from "@/lib/booking-time";
 import { ArrowLeft, BedDouble, Waves, Gamepad2, Mountain, Package, Loader2, CalendarDays, Users, Phone, StickyNote, History, Info, BadgeCheck } from "lucide-react";
 
 interface Restaurant {
@@ -136,12 +136,7 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
 
   const [selected, setSelected] = React.useState<Service | null>(initialService);
   const [selectedPlanId, setSelectedPlanId] = React.useState<string | null>(initialPlan?.id ?? null);
-  const [date, setDate] = React.useState(() => {
-    const d = new Date();
-    const m = String(d.getMonth() + 1).padStart(2, "0");
-    const day = String(d.getDate()).padStart(2, "0");
-    return `${d.getFullYear()}-${m}-${day}`;
-  });
+  const [date, setDate] = React.useState(() => restaurantDate());
   const [slots, setSlots] = React.useState<Slot[]>([]);
   const [slotSummary, setSlotSummary] = React.useState<SlotSummary | null>(null);
   const [slotsLoading, setSlotsLoading] = React.useState(false);
@@ -624,6 +619,7 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
                 <input
                   type="date"
                   value={date}
+                  min={restaurantDate()}
                   onChange={(e) => {
                     const next = e.target.value;
                     setDate(next);

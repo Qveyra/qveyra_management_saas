@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeBill, flattenSessionOrders, isFullyServed, remainingQuantity } from "../session-math";
+import { computeBill, flattenSessionOrders, isFullyServed, isSessionCheckoutEligible, remainingQuantity } from "../session-math";
 import type { SessionItem, SessionOrder } from "../session-math";
 
 const item = (overrides: Partial<SessionItem> = {}): SessionItem => ({
@@ -157,5 +157,19 @@ describe("computeBill", () => {
     const bill = computeBill([item({ subtotal: "not-a-number" })], billConfig);
     expect(bill.subtotal).toBe(0);
     expect(bill.total).toBe(0);
+  });
+});
+
+describe("isSessionCheckoutEligible", () => {
+  it("blocks pending orders and unresolved items", () => {
+    expect(isSessionCheckoutEligible([{ status: "PENDING", orderItems: [{ status: "NEW" }] }])).toBe(false);
+    expect(isSessionCheckoutEligible([{ status: "COMPLETED", orderItems: [{ status: "PREPARING" }] }])).toBe(false);
+  });
+
+  it("allows fully served or cancelled items and rejected orders", () => {
+    expect(isSessionCheckoutEligible([
+      { status: "COMPLETED", orderItems: [{ status: "SERVED" }, { status: "CANCELLED" }] },
+      { status: "REJECTED", orderItems: [{ status: "NEW" }] },
+    ])).toBe(true);
   });
 });

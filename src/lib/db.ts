@@ -1,8 +1,9 @@
 ﻿import { prisma } from "@/lib/prisma";
-import { Prisma, OrderStatus, OrderItemStatus, BookingStatus } from "@prisma/client";
+import { Prisma, OrderStatus, OrderItemStatus, BookingStatus, PaymentMethod } from "@prisma/client";
+import { isSessionCheckoutEligible } from "@/lib/session-math";
 import { businessDateOf } from "@/lib/business-date";
 import { createNotification } from "@/lib/notifications";
-import { minutesToLabel } from "@/lib/booking-time";
+import { bookingCompletionError, bookingElapsedMinutes, bookingWindowError, minutesToLabel } from "@/lib/booking-time";
 import { checkRangeCapacity, computeSlotOccupancy } from "@/lib/booking-occupancy";
 import { quoteEarlyFinishDiscount, type EarlyFinishQuote } from "@/lib/booking-pricing";
 import { getEffectiveAccess, isBookingOnlyMode } from "@/lib/plans";
@@ -654,11 +655,11 @@ async function recomputeOrderTotals(orderId: string, restaurantId: string) {
     select: { isTaxEnabled: true, taxRate: true, isServiceChargeEnabled: true, serviceChargeRate: true },
   });
   const taxAmount =
-    restaurant?.isTaxEnabled && order.tableSession.applyTax && restaurant.taxRate
+    restaurant?.isTaxEnabled && order.tableSession?.applyTax && restaurant.taxRate
       ? roundMoney(subtotal.mul(restaurant.taxRate).div(100))
       : new Prisma.Decimal(0);
   const serviceChargeAmount =
-    restaurant?.isServiceChargeEnabled && order.tableSession.applyServiceCharge && restaurant.serviceChargeRate
+    restaurant?.isServiceChargeEnabled && order.tableSession?.applyServiceCharge && restaurant.serviceChargeRate
       ? roundMoney(subtotal.mul(restaurant.serviceChargeRate).div(100))
       : new Prisma.Decimal(0);
   const total = roundMoney(subtotal.add(taxAmount).add(serviceChargeAmount));
@@ -769,57 +770,68 @@ export async function getSessionBill(tableSessionId: string, restaurantId: strin
 }
 
 /**
- * Close one table session and write its payment to the revenue ledger.
- *
- * The bill is snapshotted before orders are auto-completed, and the payment is
- * upserted so repeating a checkout cannot double-count revenue.
+ * Confirm settlement, then close one table session and write its payment to
+ * the revenue ledger. Unfinished orders are rejected inside the same locked
+ * transaction so customer and waiter ordering cannot race checkout.
  */
-export async function closeSessionWithPayment(sessionId: string, restaurantId: string) {
-  const existing = await prisma.tableSession.findFirst({
-    where: { id: sessionId, restaurantId },
-    select: { id: true, status: true, closedAt: true },
-  });
-  if (!existing) return { ok: false as const, error: "Session not found" };
+export async function closeSessionWithPayment(sessionId: string, restaurantId: string, confirmPayment = false, method: PaymentMethod = "CASH") {
+  if (!confirmPayment) return { ok: false as const, error: "Confirm that the outstanding bill has been paid before checkout." };
+  const result = await prisma.$transaction(async (tx) => {
+    const ref = await tx.tableSession.findFirst({ where: { id: sessionId, restaurantId }, select: { tableId: true } });
+    if (!ref) return { ok: false as const, error: "Session not found" };
 
-  const bill = await getSessionBill(sessionId, restaurantId);
-  const closedAt = existing.closedAt ?? new Date();
+    // Match waiter-order lock order (table, then session). Customer ordering
+    // locks the session itself, so checkout waits for any in-flight submission.
+    await tx.$queryRaw`SELECT id FROM "Table" WHERE id = ${ref.tableId} AND "restaurantId" = ${restaurantId} FOR UPDATE`;
+    await tx.$queryRaw`SELECT id FROM "TableSession" WHERE id = ${sessionId} AND "restaurantId" = ${restaurantId} FOR UPDATE`;
 
-  await prisma.$transaction(async (tx) => {
-    await tx.tableSession.update({
-      where: { id: sessionId },
-      data: { status: "CLOSED", closedAt },
+    const session = await tx.tableSession.findFirst({
+      where: { id: sessionId, restaurantId },
+      select: { id: true, tableId: true, status: true, closedAt: true, applyTax: true, applyServiceCharge: true },
     });
+    if (!session) return { ok: false as const, error: "Session not found" };
+    if (session.status === "CLOSED") {
+      const payment = await tx.payment.findUnique({ where: { tableSessionId: sessionId }, select: { amount: true } });
+      return { ok: true as const, total: Number(payment?.amount ?? 0), alreadyClosed: true };
+    }
 
-    // Automatically mark any remaining running orders in this session as COMPLETED.
-    await tx.order.updateMany({
-      where: {
-        tableSessionId: sessionId,
-        status: { notIn: ["COMPLETED", "REJECTED"] },
-      },
-      data: { status: "COMPLETED", statusChangedAt: closedAt },
+    const orders = await tx.order.findMany({
+      where: { restaurantId, tableSessionId: sessionId, status: { not: "REJECTED" } },
+      select: { status: true, orderItems: { select: { status: true, subtotal: true } } },
     });
+    if (!isSessionCheckoutEligible(orders)) {
+      return {
+        ok: false as const,
+        error: "Table cannot be reset because it has unfinished orders or an outstanding balance. Complete the orders and settle the bill before checkout.",
+      };
+    }
 
-    if (bill.total > 0) {
-      await tx.payment.upsert({
-        where: { tableSessionId: sessionId },
-        update: {},
-        create: {
-          restaurantId,
-          type: "ORDER",
-          tableSessionId: sessionId,
-          amount: bill.total,
-          paidAt: closedAt,
-          businessDate: businessDateOf(closedAt),
-        },
+    const restaurant = await tx.restaurant.findUnique({
+      where: { id: restaurantId },
+      select: { isTaxEnabled: true, taxRate: true, isServiceChargeEnabled: true, serviceChargeRate: true },
+    });
+    const subtotal = roundMoneyNumber(orders.reduce((sum, order) =>
+      sum + order.orderItems.filter((item) => item.status !== "CANCELLED").reduce((items, item) => items + Number(item.subtotal), 0), 0));
+    const taxAmount = restaurant?.isTaxEnabled && session.applyTax ? roundMoneyNumber(subtotal * Number(restaurant.taxRate) / 100) : 0;
+    const serviceChargeAmount = restaurant?.isServiceChargeEnabled && session.applyServiceCharge
+      ? roundMoneyNumber(subtotal * Number(restaurant.serviceChargeRate) / 100) : 0;
+    const total = roundMoneyNumber(subtotal + taxAmount + serviceChargeAmount);
+    const closedAt = new Date();
+
+    await tx.tableSession.update({ where: { id: sessionId }, data: { status: "CLOSED", closedAt } });
+    if (total > 0) {
+      await tx.payment.create({
+        data: { restaurantId, type: "ORDER", tableSessionId: sessionId, amount: total, method, paidAt: closedAt, businessDate: businessDateOf(closedAt) },
       });
     }
-  });
-
-  return { ok: true as const, total: bill.total };
+    return { ok: true as const, total, alreadyClosed: false };
+  }, { isolationLevel: "Serializable" });
+  return result;
 }
 
-/** Close every active session on a table, recording one payment per session. */
-export async function closeTableSessionsWithPayment(tableId: string, restaurantId: string) {
+/** Close active sessions on one selected table after explicit payment confirmation. */
+export async function closeTableSessionsWithPayment(tableId: string, restaurantId: string, confirmPayment = false, method: PaymentMethod = "CASH") {
+  if (!confirmPayment) return { closed: 0, total: 0, error: "Confirm that the outstanding bill has been paid before checkout." };
   const activeSessions = await prisma.tableSession.findMany({
     where: { tableId, restaurantId, status: "ACTIVE" },
     select: { id: true },
@@ -827,8 +839,9 @@ export async function closeTableSessionsWithPayment(tableId: string, restaurantI
 
   let total = 0;
   for (const session of activeSessions) {
-    const result = await closeSessionWithPayment(session.id, restaurantId);
-    if (result.ok) total += result.total;
+    const result = await closeSessionWithPayment(session.id, restaurantId, confirmPayment, method);
+    if (!result.ok) return { closed: 0, total: 0, error: result.error };
+    total += result.total;
   }
   return { closed: activeSessions.length, total: roundMoneyNumber(total) };
 }
@@ -878,23 +891,16 @@ export async function getDashboardStats(restaurantId: string) {
     }),
   ]);
 
-  const itemsToday = await prisma.orderItem.findMany({
-    where: {
-      createdAt: { gte: today },
-      order: { restaurantId, status: { notIn: ["REJECTED"] } },
-    },
-    select: { status: true, subtotal: true },
-  });
-
-  const servedToday = itemsToday.filter((i) => i.status === "SERVED").length;
-  const itemSalesToday = itemsToday
-    .filter((i) => i.status !== "CANCELLED")
-    .reduce((sum, i) => sum + Number(i.subtotal), 0);
+  const [servedToday, orderPaymentsToday] = await Promise.all([
+    prisma.orderItem.count({ where: { createdAt: { gte: today }, status: "SERVED", order: { restaurantId, status: { not: "REJECTED" } } } }),
+    prisma.payment.aggregate({ where: { restaurantId, type: "ORDER", businessDate: today }, _sum: { amount: true } }),
+  ]);
+  const itemSalesToday = Number(orderPaymentsToday._sum.amount ?? 0);
 
   // Booking payments are collected separately from table orders (rooms, pool,
   // memberships). Completed/paid bookings count towards today's revenue too.
   const bookingPaymentsToday = await prisma.payment.aggregate({
-    where: { restaurantId, type: "BOOKING", paidAt: { gte: today } },
+    where: { restaurantId, type: "BOOKING", businessDate: today },
     _sum: { amount: true },
   });
   const bookingSalesToday = Number(bookingPaymentsToday._sum.amount ?? 0);
@@ -1011,17 +1017,12 @@ export async function getBookableSlots(
   // Information-only services are shown for display but have no slots.
   if (!service.isBookable) return null;
 
-  // Pull bookings around the target day to catch overnight overlaps.
-  const [y, m, d] = bookingDate.split("-").map(Number);
-  const prevDay = `${new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10)}`;
-  const nextDay = `${new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10)}`;
+  // Include prior reservations because a multi-day stay may overlap this date.
   const existing = await prisma.booking.findMany({
     where: {
       serviceId,
       status: { in: ["PENDING", "ACCEPTED"] },
-      bookingDate: { in: [bookingDate, prevDay, nextDay] },
-      // Multi-day memberships do not consume an hourly venue slot.
-      durationMinutes: { lte: 1440 },
+      bookingDate: { lte: bookingDate },
     },
     select: { bookingDate: true, startMinutes: true, durationMinutes: true, guests: true },
   });
@@ -1048,6 +1049,8 @@ export async function checkBookingTimeAvailable(input: {
   durationMinutes: number;
   guests?: number;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
+  const windowError = bookingWindowError({ bookingDate: input.bookingDate, startMinutes: input.startMinutes });
+  if (windowError) return { ok: false, error: windowError };
   const service = await prisma.bookableService.findFirst({
     where: { id: input.serviceId, restaurantId: input.restaurantId, isActive: true },
     select: {
@@ -1082,17 +1085,11 @@ export async function checkBookingTimeAvailable(input: {
     };
   }
 
-  // Pull bookings around the target day to catch overnight overlaps.
-  const [y, m, d] = input.bookingDate.split("-").map(Number);
-  const prevDay = `${new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10)}`;
-  const nextDay = `${new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10)}`;
   const existing = await prisma.booking.findMany({
     where: {
       serviceId: input.serviceId,
       status: { in: ["PENDING", "ACCEPTED"] },
-      bookingDate: { in: [input.bookingDate, prevDay, nextDay] },
-      // Multi-day memberships do not consume an hourly venue slot.
-      durationMinutes: { lte: 1440 },
+      bookingDate: { lte: input.bookingDate },
     },
     select: { bookingDate: true, startMinutes: true, durationMinutes: true, guests: true },
   });
@@ -1164,6 +1161,8 @@ export async function createBooking(input: {
   if (durationMinutes <= 0 || input.startMinutes < 0 || input.startMinutes >= 1440) {
     return { ok: false, error: "Invalid slot" };
   }
+  const windowError = bookingWindowError({ bookingDate: input.bookingDate, startMinutes: input.startMinutes });
+  if (windowError) return { ok: false, error: windowError };
   // Hourly / same-day services must fit inside the day. Multi-day membership
   // plans intentionally extend past the day boundary.
   if (durationMinutes <= 1440 && input.startMinutes + durationMinutes > 1440) {
@@ -1183,25 +1182,21 @@ export async function createBooking(input: {
   }
 
   return prisma.$transaction(async (tx) => {
-    // Serialise capacity checks for this service/day. READ COMMITTED alone lets
-    // two concurrent transactions both see the last venue as free and overbook.
+    // Serialize all reservations for this service. Multi-day reservations that
+    // start on different dates can still overlap, so a per-day lock is unsafe.
     // $executeRaw, not $queryRaw: pg_advisory_xact_lock returns void and Prisma
     // cannot deserialize a void column from a raw SELECT.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`booking:${input.serviceId}:${input.bookingDate}`}))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`booking:${input.serviceId}`}))`;
 
-    // Capacity clashes only apply to same-day slots. Multi-day memberships are
-    // sold per plan and do not consume an hourly venue slot.
-    if (durationMinutes <= 1440) {
-      const [y, m, d] = input.bookingDate.split("-").map(Number);
-      const prevDay = `${new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10)}`;
-      const nextDay = `${new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10)}`;
+    const transactionWindowError = bookingWindowError({ bookingDate: input.bookingDate, startMinutes: input.startMinutes });
+    if (transactionWindowError) return { ok: false as const, error: transactionWindowError };
+
+    {
       const existing = await tx.booking.findMany({
         where: {
           serviceId: input.serviceId,
           status: { in: ["PENDING", "ACCEPTED"] },
-          bookingDate: { in: [input.bookingDate, prevDay, nextDay] },
-          // Multi-day memberships do not consume an hourly venue slot.
-          durationMinutes: { lte: 1440 },
+          bookingDate: { lte: input.bookingDate },
         },
         select: { bookingDate: true, startMinutes: true, durationMinutes: true, guests: true },
       });
@@ -1272,7 +1267,7 @@ export async function updateBookingStatus(
   bookingId: string,
   restaurantId: string,
   status: BookingStatus,
-  options?: { chargeMode?: "FULL" | "EARLY_DISCOUNT"; usedMinutes?: number }
+  options?: { chargeMode?: "FULL" | "EARLY_DISCOUNT"; usedMinutes?: number; earlyCheckout?: boolean }
 ): Promise<{ ok: true; quote?: EarlyFinishQuote } | { ok: false; error: string }> {
   const allowed: Record<BookingStatus, BookingStatus[]> = {
     PENDING: ["ACCEPTED", "REJECTED", "CANCELLED"],
@@ -1299,13 +1294,24 @@ export async function updateBookingStatus(
   }
 
   if (status === "COMPLETED") {
+    const now = new Date();
+    const elapsedMinutes = bookingElapsedMinutes(existing.bookingDate, existing.startMinutes, now);
+    const completionError = bookingCompletionError({
+      bookingDate: existing.bookingDate,
+      startMinutes: existing.startMinutes,
+      durationMinutes: existing.durationMinutes,
+      now,
+      earlyCheckout: options?.earlyCheckout,
+    });
+    if (completionError) return { ok: false, error: completionError };
     const total = Number(existing.amount ?? 0);
     let quote: EarlyFinishQuote | null = null;
     if (options?.chargeMode === "EARLY_DISCOUNT") {
       quote = quoteEarlyFinishDiscount({
         totalAmount: total,
         durationMinutes: existing.durationMinutes,
-        usedMinutes: options.usedMinutes ?? 0,
+        // The server clock is authoritative; never trust client supplied usage.
+        usedMinutes: Math.min(existing.durationMinutes, Math.max(0, elapsedMinutes)),
       });
       if (!quote) {
         return { ok: false, error: "No early-finish discount applies to this booking." };

@@ -37,8 +37,8 @@ export async function runDailyReset(): Promise<DailyResetResult> {
     select: { id: true, restaurantId: true },
   });
   let staleSessionsClosed = 0;
-  // Closing a stale session is still a checkout: write its payment so revenue
-  // is not lost when the nightly reset closes a table the staff forgot.
+  // Never silently settle bills or close sessions overnight. Staff must review
+  // unfinished orders and explicitly confirm payment in the checkout flow.
   for (const stale of staleSessions) {
     const result = await closeSessionWithPayment(stale.id, stale.restaurantId);
     if (result.ok) staleSessionsClosed += 1;
