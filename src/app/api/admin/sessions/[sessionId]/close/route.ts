@@ -14,9 +14,17 @@ export async function POST(
   if (featureDenied) return featureDenied;
 
   const { sessionId } = await params;
+  const body = await req.json().catch(() => null) as { confirmPayment?: unknown; method?: unknown } | null;
+  if (body?.confirmPayment !== true) {
+    return NextResponse.json({ error: "Confirm that the outstanding bill has been paid before checkout." }, { status: 400 });
+  }
+  const method = body.method ?? "CASH";
+  if (method !== "CASH" && method !== "CARD" && method !== "ONLINE" && method !== "OTHER") {
+    return NextResponse.json({ error: "Choose a supported payment method." }, { status: 400 });
+  }
 
-  const result = await closeSessionWithPayment(sessionId, restaurantId);
-  if (!result.ok) return NextResponse.json({ error: result.error }, { status: 404 });
+  const result = await closeSessionWithPayment(sessionId, restaurantId, true, method);
+  if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.error === "Session not found" ? 404 : 409 });
 
   return NextResponse.json({ success: true });
 }

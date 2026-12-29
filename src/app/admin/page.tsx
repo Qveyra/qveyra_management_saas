@@ -1,14 +1,14 @@
 import { requireRestaurantAdmin } from "@/lib/auth-guard";
 import { getDashboardStats, getRestaurantById } from "@/lib/db";
-import { getDashboardOverview } from "@/lib/dashboard";
+import { getDashboardOverview, getDashboardTopPerformers } from "@/lib/dashboard";
 import { prisma } from "@/lib/prisma";
 import { cn, formatCurrency } from "@/lib/utils";
 import { t } from "@/lib/i18n";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { buttonVariants } from "@/components/ui/button";
-import ReviewPanel from "@/components/reviews/ReviewPanel";
-import ShareAppCard from "@/components/reviews/ShareAppCard";
+import DashboardRevenue from "@/components/admin/DashboardRevenue";
+import { getRevenueSummary } from "@/lib/revenue";
 import {
   ArrowRight,
   Armchair,
@@ -24,9 +24,9 @@ import {
   QrCode,
   Receipt,
   Sparkles,
-  Star,
   TrendingUp,
   Wallet,
+  Users,
   type LucideIcon,
 } from "lucide-react";
 import { getAdminAccessContext, canBookings, canManageOrders, canTakeOrders, canUseKitchen, canUseMenu, canUseQrTables, canSeeRevenue } from "@/lib/admin-access";
@@ -55,8 +55,9 @@ const TONE_DOT: Record<string, string> = {
   muted: "bg-muted-foreground",
 };
 
-export default async function AdminDashboard() {
+export default async function AdminDashboard({ searchParams }: { searchParams: Promise<{ range?: string; from?: string; to?: string }> }) {
   const user = await requireRestaurantAdmin();
+  const period = await searchParams;
   const [stats, restaurant] = await Promise.all([
     getDashboardStats(user.restaurantId!),
     getRestaurantById(user.restaurantId!),
@@ -65,7 +66,6 @@ export default async function AdminDashboard() {
   const lang = restaurant?.language ?? "EN";
   const currency = restaurant?.currency ?? "Rs.";
   const bookingsEnabled = Boolean(restaurant?.bookingsEnabled);
-  const firstName = (user.name ?? "Admin").trim().split(/\s+/)[0];
   const accessCtx = restaurant ? await getAdminAccessContext(restaurant) : null;
   const showOrders = accessCtx ? canManageOrders(accessCtx) : true;
   const showTakeOrder = accessCtx ? canTakeOrders(accessCtx) : true;
@@ -75,7 +75,7 @@ export default async function AdminDashboard() {
   const showKitchen = accessCtx ? canUseKitchen(accessCtx) : true;
   const showRevenue = accessCtx ? canSeeRevenue(accessCtx) : true;
 
-  const [planRow, overview] = await Promise.all([
+  const [planRow, overview, revenue, catalogueMetrics, totalCustomers] = await Promise.all([
     restaurant?.plan
       ? prisma.plan.findUnique({ where: { id: restaurant.plan }, select: { name: true } })
       : Promise.resolve(null),
@@ -83,10 +83,25 @@ export default async function AdminDashboard() {
       currency,
       bookingsEnabled: showBookings,
       restaurantName: restaurant?.name ?? "",
+      tablesEnabled: showTables,
+      catalogueEnabled: showMenu,
     }),
+    showRevenue ? getRevenueSummary(user.restaurantId!, period, new Date(), false, [
+      ...(showOrders ? ["ORDER" as const] : []),
+      ...(showBookings ? ["BOOKING" as const] : []),
+    ]) : Promise.resolve(null),
+    showMenu ? Promise.all([
+      prisma.menuItem.count({ where: { restaurantId: user.restaurantId!, isDraft: false } }),
+      prisma.menuItem.count({ where: { restaurantId: user.restaurantId!, isDraft: true } }),
+      prisma.category.count({ where: { restaurantId: user.restaurantId!, isActive: true } }),
+    ]) : Promise.resolve(null),
+    showOrders || showBookings ? prisma.businessCustomer.count({ where: { restaurantId: user.restaurantId! } }) : Promise.resolve(0),
   ]);
 
   const plan = planRow?.name ?? (restaurant?.plan ? restaurant.plan.replace(/_/g, " ") : "No plan");
+  const topPerformers = revenue
+    ? await getDashboardTopPerformers(user.restaurantId!, revenue.from, revenue.to, { orders: showOrders, bookings: showBookings })
+    : { products: [], services: [] };
   const dineInShare = stats.todaySales > 0 ? Math.round((stats.itemSalesToday / stats.todaySales) * 100) : 0;
 
   const quickActions: { labelEn: string; labelNep: string; href: string; icon: LucideIcon; primary?: boolean; external?: boolean }[] = [
@@ -102,6 +117,8 @@ export default async function AdminDashboard() {
     ...(showTables ? [{ labelEn: "Open QR codes", labelNep: "QR कोड खोल्नुहोस्", href: "/admin/tables", icon: QrCode }] : []),
     ...(showOrders ? [{ labelEn: "Mark ready", labelNep: "तयार चिन्ह लगाउनुहोस्", href: "/admin/orders", icon: ChefHat }] : []),
     ...(showOrders || showTables ? [{ labelEn: "Generate bill", labelNep: "बिल बनाउनुहोस्", href: showTables ? "/admin/tables" : "/admin/orders", icon: Receipt }] : []),
+    ...(showMenu ? [{ labelEn: "Catalogue QR", labelNep: "क्याटलग QR", href: "/admin/settings#catalogue-qr", icon: QrCode }] : []),
+    ...(showOrders || showBookings ? [{ labelEn: "Our customers", labelNep: "हाम्रा ग्राहकहरू", href: "/admin/customers", icon: Users }] : []),
   ];
 
   const smallStats: { labelEn: string; labelNep: string; value: string | number; noteEn: string; noteNep: string; icon: LucideIcon; href: string }[] = [
@@ -151,6 +168,8 @@ export default async function AdminDashboard() {
           icon: ChefHat,
           href: "/admin/orders",
         }] : [])),
+    ...(showMenu && catalogueMetrics ? [{ labelEn: "Published catalogue items", labelNep: "प्रकाशित क्याटलग वस्तु", value: catalogueMetrics[0], noteEn: `${catalogueMetrics[2]} active categories · ${catalogueMetrics[1]} drafts`, noteNep: `${catalogueMetrics[2]} सक्रिय वर्ग · ${catalogueMetrics[1]} ड्राफ्ट`, icon: Sparkles, href: "/admin/menu" }] : []),
+    ...(showOrders || showBookings ? [{ labelEn: "Registered customers", labelNep: "दर्ता ग्राहक", value: totalCustomers, noteEn: "Business customers", noteNep: "व्यवसायका ग्राहक", icon: Users, href: "/admin/customers" }] : []),
   ];
 
   const setupRemaining = overview.setup.filter((step) => !step.done);
@@ -169,14 +188,10 @@ export default async function AdminDashboard() {
     <div className="space-y-6">
       <section className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-primary-text">
-            {t(lang, "Today at your business", "आज तपाईंको व्यवसायमा")}
-          </p>
-          <h1 className="mt-1 text-2xl font-semibold text-foreground font-heading">
-            {t(lang, `Here's what's happening, ${firstName}`, `${firstName}जी, आज यो भइरहेको छ`)}
-          </h1>
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-primary-text">{t(lang, "Business overview", "व्यवसाय अवलोकन")}</p>
+          <h1 className="mt-1 text-2xl font-semibold text-foreground font-heading">{restaurant?.name ?? "Dashboard"}</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            {t(lang, "A clear view of the work that needs you right now.", "अहिले तपाईंको ध्यान चाहिने कामको स्पष्ट अवलोकन।")}
+            {t(lang, `${restaurant?.accountType?.replaceAll("_", " ") ?? "Business"} · live operations and paid performance`, `${restaurant?.accountType?.replaceAll("_", " ") ?? "व्यवसाय"} · हालको सञ्चालन र भुक्तानी प्रदर्शन`)}
           </p>
         </div>
         <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1.5 text-sm font-medium text-foreground">
@@ -184,6 +199,8 @@ export default async function AdminDashboard() {
           <span className="text-xs font-normal text-muted-foreground">{t(lang, "plan", "योजना")}</span>
         </span>
       </section>
+
+      {showRevenue && revenue && <DashboardRevenue summary={revenue} currency={currency} language={lang} showOrders={showOrders} showBookings={showBookings} topProducts={topPerformers.products} topServices={topPerformers.services} />}
 
       {quickActions.length > 0 && (
       <section aria-label={t(lang, "Quick actions", "द्रुत कार्य")}>
@@ -369,19 +386,6 @@ export default async function AdminDashboard() {
             )}
           </CardContent>
         </Card>
-      </section>
-
-      <section aria-label={t(lang, "Rate us and share", "मूल्याङ्कन र सेयर")}>
-        <div className="mb-3 flex items-center gap-2">
-          <Star className="h-4 w-4 text-primary-text" aria-hidden="true" />
-          <h2 className="text-base font-semibold text-foreground font-heading">
-            {t(lang, "Rate us & Share", "मूल्याङ्कन र सेयर")}
-          </h2>
-        </div>
-        <div className="grid items-start gap-4 xl:grid-cols-2">
-          <ReviewPanel variant="compact" source="ADMIN" language={lang} />
-          <ShareAppCard variant="compact" language={lang} />
-        </div>
       </section>
 
       {setupRemaining.length > 0 && (

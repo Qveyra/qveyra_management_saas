@@ -40,9 +40,25 @@ describe("revenue range parsing", () => {
     expect(parseRevenueRange("month")).toBe("month");
     expect(parseRevenueRange("sixMonths")).toBe("sixMonths");
     expect(parseRevenueRange("year")).toBe("year");
+    expect(parseRevenueRange("today")).toBe("today");
+    expect(parseRevenueRange("lastMonth")).toBe("lastMonth");
     expect(parseRevenueRange("nonsense")).toBe("week");
     expect(parseRevenueRange(undefined)).toBe("week");
-    expect(REVENUE_RANGES).toHaveLength(4);
+    expect(REVENUE_RANGES.length).toBeGreaterThanOrEqual(8);
+  });
+
+  it("resolves today, yesterday and calendar month ranges in business time", () => {
+    const today = resolveRevenueWindow({ range: "today" }, NOW);
+    expect(key(today.from)).toBe("2026-12-15");
+    expect(key(today.to)).toBe("2026-12-15");
+    const yesterday = resolveRevenueWindow({ range: "yesterday" }, NOW);
+    expect(key(yesterday.from)).toBe("2026-12-14");
+    expect(key(yesterday.to)).toBe("2026-12-14");
+    const thisMonth = resolveRevenueWindow({ range: "thisMonth" }, NOW);
+    expect(key(thisMonth.from)).toBe("2026-12-01");
+    const lastMonth = resolveRevenueWindow({ range: "lastMonth" }, NOW);
+    expect(key(lastMonth.from)).toBe("2026-11-01");
+    expect(key(lastMonth.to)).toBe("2026-11-30");
   });
 });
 

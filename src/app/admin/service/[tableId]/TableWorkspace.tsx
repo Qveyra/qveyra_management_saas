@@ -414,6 +414,7 @@ export default function TableWorkspace({
           tableNumber={table.tableNumber}
           isClosed={isClosed}
           ordersCount={orders.length}
+          unfinishedOrders={orders.filter((order) => order.status !== "COMPLETED" && order.status !== "REJECTED").length}
           bill={bill}
           currency={currency}
           lang={lang}

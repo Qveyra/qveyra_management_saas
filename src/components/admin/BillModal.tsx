@@ -13,6 +13,7 @@ interface BillModalProps {
   tableNumber: number;
   isClosed: boolean;
   ordersCount: number;
+  unfinishedOrders: number;
   bill: SessionBill;
   currency: string;
   lang?: string;
@@ -32,6 +33,7 @@ export default function BillModal({
   tableNumber,
   isClosed,
   ordersCount,
+  unfinishedOrders,
   bill,
   currency,
   lang = "EN",
@@ -46,16 +48,18 @@ export default function BillModal({
   const { toast } = useToast();
   const [confirming, setConfirming] = useState(false);
   const [closing, setClosing] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<"CASH" | "CARD" | "ONLINE" | "OTHER">("CASH");
 
   if (!open) return null;
 
   const unserved = bill.unservedCount;
-  const showChargeNote = (unserved > 0 || isClosed) && confirming;
+  const canCheckout = unfinishedOrders === 0 && unserved === 0;
+  const showChargeNote = (unfinishedOrders > 0 || unserved > 0 || isClosed) && confirming;
 
   const closeSession = async () => {
     setClosing(true);
     try {
-      const res = await fetch(`/api/admin/sessions/${sessionId}/close`, { method: "POST" });
+      const res = await fetch(`/api/admin/sessions/${sessionId}/close`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmPayment: true, method: paymentMethod }) });
       if (res.ok) {
         toast({
           title: `${lang === "NEP" ? "टेबल" : "Table"} ${tableNumber} ${lang === "NEP" ? "चेकआउट भयो 🎉" : "Checked Out 🎉"}`,
@@ -64,7 +68,8 @@ export default function BillModal({
         onClose();
         onMutated?.();
       } else {
-        toast({ title: "Error", variant: "destructive", description: "Could not checkout this table." });
+        const body = await res.json().catch(() => ({}));
+        toast({ title: "Checkout blocked", variant: "destructive", description: body.error || "Could not checkout this table." });
       }
     } catch {
       toast({ title: "Network error", variant: "destructive", description: "Please try again." });
@@ -198,6 +203,17 @@ export default function BillModal({
               </p>
             </div>
           )}
+          {confirming && (
+            <div className="rounded-xl border border-border bg-card p-3 text-sm space-y-1.5">
+              <p className="font-semibold">Checkout summary · Table {tableNumber}</p>
+              <p className="flex justify-between"><span>Total orders</span><span>{ordersCount}</span></p>
+              <p className="flex justify-between"><span>Total bill</span><span>{formatCurrency(bill.total, currency)}</span></p>
+              <p className="flex justify-between"><span>Amount paid at confirmation</span><span>{formatCurrency(bill.total, currency)}</span></p>
+              <p className="flex justify-between font-semibold"><span>Outstanding balance</span><span>{formatCurrency(0, currency)}</span></p>
+              <label className="flex items-center justify-between gap-3 pt-1 text-xs"><span>{lang === "NEP" ? "भुक्तानी विधि" : "Payment method"}</span><select value={paymentMethod} onChange={(event) => setPaymentMethod(event.target.value as typeof paymentMethod)} className="h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"><option value="CASH">Cash</option><option value="CARD">Card</option><option value="ONLINE">Online</option><option value="OTHER">Other</option></select></label>
+              {!canCheckout && <p className="pt-1 text-xs font-medium text-red-700">Table cannot be reset because it has unfinished orders or an outstanding balance. Complete the orders and settle the bill before checkout.</p>}
+            </div>
+          )}
         </div>
 
         <div className="p-6 bg-muted/40 border-t flex gap-3">
@@ -222,7 +238,7 @@ export default function BillModal({
               </button>
               <button
                 onClick={closeSession}
-                disabled={closing}
+                disabled={closing || !canCheckout}
                 className="flex-1 h-12 rounded-2xl bg-[#166534] hover:bg-[#14532d] text-white font-extrabold text-sm shadow-lg flex items-center justify-center gap-2"
               >
                 {closing ? (
@@ -230,9 +246,7 @@ export default function BillModal({
                 ) : (
                   <>
                     <CheckCircle2 className="w-5 h-5" />
-                    {unserved > 0
-                      ? lang === "NEP" ? "जसरी भए पनि चेकआउट" : "Checkout Anyway"
-                      : lang === "NEP" ? "भुक्तानी पुष्टि गर्नुहोस्" : "Confirm Payment"}
+                    {lang === "NEP" ? "भुक्तानी पुष्टि गर्नुहोस्" : "Confirm Payment & Checkout"}
                   </>
                 )}
               </button>

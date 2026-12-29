@@ -41,6 +41,11 @@ const envSchema = z.object({
   // process-local counters and must only be used for one application instance.
   REDIS_URL: z.string().url().optional(),
 
+  // Optional OTP delivery provider for registered remote customers.
+  TWILIO_ACCOUNT_SID: z.string().optional(),
+  TWILIO_AUTH_TOKEN: z.string().optional(),
+  TWILIO_FROM_NUMBER: z.string().optional(),
+
   // Reverse-proxy trust and logging
   TRUST_PROXY: booleanString.optional(),
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).optional(),

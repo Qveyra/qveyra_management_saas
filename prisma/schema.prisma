@@ -75,6 +75,10 @@ model Restaurant {
   bookings               Booking[]
   payments               Payment[]
   reviews                Review[]
+  customers              BusinessCustomer[]
+  customerVerifications  CustomerVerification[]
+  bookingResources       BookingResource[]
+  bookingHolds           BookingHold[]
 
   @@index([slug])
 }
@@ -212,7 +216,7 @@ model Order {
   id                  String       @id @default(cuid())
   orderNumber         Int
   restaurantId        String
-  tableSessionId      String
+  tableSessionId      String?
   /**
    * Snapshot of the table at the moment the order was placed. Survives table transfers and keeps historical reporting accurate.
    */
@@ -220,6 +224,8 @@ model Order {
   tableNumber         Int?
   customerToken       String
   source              OrderSource  @default(CUSTOMER)
+  customerId          String?
+  deliveryAddress     String?
   status              OrderStatus  @default(PENDING)
   statusChangedAt     DateTime     @default(now())
   subtotal            Decimal      @default(0) @db.Decimal(10, 2)
@@ -231,7 +237,8 @@ model Order {
   createdAt           DateTime     @default(now())
   updatedAt           DateTime     @updatedAt
   restaurant          Restaurant   @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  tableSession        TableSession @relation(fields: [tableSessionId], references: [id], onDelete: Cascade)
+  customer            BusinessCustomer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  tableSession        TableSession? @relation(fields: [tableSessionId], references: [id], onDelete: SetNull)
   orderItems          OrderItem[]
 
   @@unique([restaurantId, orderNumber])
@@ -243,6 +250,47 @@ model Order {
   @@index([customerToken])
   @@index([restaurantId, status, statusChangedAt])
   @@index([restaurantId, createdAt])
+  @@index([customerId, createdAt])
+}
+
+model BusinessCustomer {
+  id           String          @id @default(cuid())
+  restaurantId String
+  name         String
+  phone        String
+  email        String?
+  address      String?
+  notes        String?
+  isActive     Boolean         @default(true)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  restaurant   Restaurant      @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  orders       Order[]
+  bookings     Booking[]
+
+  @@unique([restaurantId, phone])
+  @@index([restaurantId, name])
+  @@index([restaurantId, isActive])
+}
+
+model CustomerVerification {
+  id                   String    @id @default(cuid())
+  restaurantId         String
+  phone                String
+  codeHash             String
+  codeExpiresAt        DateTime
+  attempts             Int       @default(0)
+  verifiedCustomerId   String?
+  verifiedTokenHash    String?
+  verifiedAt           DateTime?
+  verificationExpiresAt DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  restaurant           Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  @@index([restaurantId, phone, createdAt])
+  @@index([verifiedTokenHash])
 }
 
 model OrderItem {
@@ -298,11 +346,20 @@ model BookableService {
   restaurantId        String
   name                String
   type                BookableServiceType   @default(OTHER)
+  bookingModel        BookingModel          @default(SHARED_CAPACITY)
   description         String?
   price               Decimal               @db.Decimal(10, 2)
   imageUrl            String?
   capacity            Int                   @default(2)
   venueCount          Int                   @default(1)
+  minQuantity         Int                   @default(1)
+  maxQuantity         Int                   @default(10)
+  minimumAdvanceMinutes Int                 @default(0)
+  maximumAdvanceDays  Int                   @default(365)
+  bookingCutoffMinutes Int                  @default(0)
+  bufferMinutes       Int                   @default(0)
+  allowSeatSelection  Boolean               @default(false)
+  seatsJson           Json?
   slotDurationMinutes Int                   @default(60)
   openingMinutes      Int                   @default(480)
   closingMinutes      Int                   @default(1380)
@@ -316,6 +373,8 @@ model BookableService {
   restaurant          Restaurant            @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
   plans               BookableServicePlan[]
   bookings            Booking[]
+  resources           BookingResource[]
+  holds               BookingHold[]
 
   @@index([restaurantId])
   @@index([restaurantId, isActive])
@@ -341,6 +400,45 @@ model BookableServicePlan {
   @@index([serviceId])
 }
 
+model BookingResource {
+  id        String          @id @default(cuid())
+  restaurantId String
+  serviceId String
+  name      String
+  capacity  Int             @default(2)
+  isActive  Boolean         @default(true)
+  sortOrder Int             @default(0)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+  restaurant Restaurant     @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  service   BookableService @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  bookings  Booking[]       @relation("BookingSelectedResource")
+
+  @@unique([serviceId, name])
+  @@index([restaurantId, serviceId, isActive])
+}
+
+model BookingHold {
+  id              String          @id @default(cuid())
+  restaurantId    String
+  serviceId       String
+  sessionKey      String
+  bookingDate     String
+  startMinutes    Int
+  durationMinutes Int
+  quantity        Int             @default(1)
+  selectedResourceId String?
+  seatNumbers     String[]        @default([])
+  expiresAt       DateTime
+  createdAt       DateTime        @default(now())
+  restaurant      Restaurant      @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  service         BookableService @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionKey])
+  @@index([restaurantId, serviceId, bookingDate, expiresAt])
+  @@index([expiresAt])
+}
+
 model Booking {
   id              String               @id @default(cuid())
   restaurantId    String
@@ -349,6 +447,8 @@ model Booking {
   serviceId       String?
   serviceName     String?
   tableSessionId  String?
+  customerId      String?
+  source          BookingSource        @default(CUSTOMER)
   contactName     String
   contactPhone    String
   note            String?
@@ -357,6 +457,19 @@ model Booking {
   durationMinutes Int
   guests          Int                  @default(1)
   status          BookingStatus        @default(PENDING)
+  endDate         String?
+  endMinutes      Int?
+  selectedResourceId String?
+  seatNumbers     String[]             @default([])
+  idempotencyKey  String?
+  checkedInAt     DateTime?
+  completedAt     DateTime?
+  cancelledAt     DateTime?
+  cancelledReason String?
+  cancelledBy     String?
+  noShowAt        DateTime?
+  earlyCheckoutAt DateTime?
+  earlyCheckoutBy String?
   // Membership / billing option chosen for this booking (optional).
   planId          String?
   planName        String?
@@ -375,6 +488,8 @@ model Booking {
   service         BookableService?     @relation(fields: [serviceId], references: [id], onDelete: SetNull)
   plan            BookableServicePlan? @relation(fields: [planId], references: [id], onDelete: SetNull)
   tableSession    TableSession?        @relation(fields: [tableSessionId], references: [id], onDelete: SetNull)
+  customer        BusinessCustomer?    @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  selectedResource BookingResource?    @relation("BookingSelectedResource", fields: [selectedResourceId], references: [id], onDelete: SetNull)
   payment         Payment?
 
   @@index([restaurantId])
@@ -382,6 +497,8 @@ model Booking {
   @@index([restaurantId, bookingDate])
   @@index([restaurantId, status])
   @@index([serviceId, bookingDate, status])
+  @@index([customerId, createdAt])
+  @@unique([restaurantId, idempotencyKey])
 }
 
 // Product reviews are shared across the whole platform: a rating written from
@@ -461,6 +578,13 @@ enum OrderItemStatus {
 enum OrderSource {
   CUSTOMER
   WAITER
+  REMOTE_CUSTOMER
+}
+
+enum BookingSource {
+  CUSTOMER
+  REMOTE_CUSTOMER
+  ADMIN
 }
 
 enum TableSessionStatus {
@@ -496,9 +620,22 @@ enum BookableServiceType {
   OTHER
 }
 
+enum BookingModel {
+  EXCLUSIVE_RESOURCE
+  SHARED_CAPACITY
+  APPOINTMENT
+  TICKET_SEAT
+  MULTI_DAY
+  SCHEDULED_SESSION
+}
+
 enum BookingStatus {
   PENDING
   ACCEPTED
+  CHECKED_IN
+  IN_PROGRESS
+  EARLY_CHECKOUT
+  NO_SHOW
   REJECTED
   COMPLETED
   CANCELLED

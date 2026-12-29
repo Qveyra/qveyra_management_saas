@@ -9,6 +9,9 @@ import { Card, CardContent } from "@/components/ui/card";
 import PendingBookingActions from "./PendingBookingActions";
 import ServiceThumb from "@/components/admin/ServiceThumb";
 import StatusChip from "@/components/admin/StatusChip";
+import DashboardRevenue from "@/components/admin/DashboardRevenue";
+import { getRevenueSummary } from "@/lib/revenue";
+import { getDashboardTopPerformers } from "@/lib/dashboard";
 import {
   ArrowRight,
   BadgeCheck,
@@ -38,12 +41,13 @@ function dayLabel(date: string, today: string, lang: string) {
   return formatDateShort(`${date}T00:00:00.000Z`);
 }
 
-export default async function BookingsDashboardPage() {
+export default async function BookingsDashboardPage({ searchParams }: { searchParams: Promise<{ range?: string; from?: string; to?: string }> }) {
   const user = await requireRestaurantAdmin();
+  const period = await searchParams;
   const restaurantId = user.restaurantId!;
   const today = todayInRestaurantTz();
 
-  const [restaurant, todayBookings, pendingCount, pendingBookings, awaitingPaymentCount, awaitingPaymentBookings, revenueToday, monthRevenue, services] =
+  const [restaurant, todayBookings, pendingCount, pendingBookings, awaitingPaymentCount, awaitingPaymentBookings, revenueToday, monthRevenue, services, revenueSummary] =
     await Promise.all([
       prisma.restaurant.findUnique({
         where: { id: restaurantId },
@@ -88,6 +92,7 @@ export default async function BookingsDashboardPage() {
         _sum: { amount: true },
       }),
       getAdminBookableServices(restaurantId),
+      getRevenueSummary(restaurantId, period, new Date(), false, ["BOOKING"]),
     ]);
 
   const planRow = restaurant?.plan
@@ -98,7 +103,7 @@ export default async function BookingsDashboardPage() {
   const currency = restaurant?.currency ?? "Rs.";
   const planName = planRow?.name ?? restaurant?.plan?.replace(/_/g, " ") ?? "Bookings";
   const activeServices = services.filter((service) => service.isActive);
-  const firstName = (user.name ?? "Admin").trim().split(/\s+/)[0];
+  const topPerformers = await getDashboardTopPerformers(restaurantId, revenueSummary.from, revenueSummary.to, { orders: false, bookings: true });
 
   const todayRevenue = Number(revenueToday._sum.amount ?? 0);
   const monthRevenueValue = Number(monthRevenue._sum.amount ?? 0);
@@ -176,24 +181,14 @@ export default async function BookingsDashboardPage() {
       description: t(lang, "Printable booking posters", "प्रिन्ट गर्न मिल्ने बुकिङ पोस्टर"),
       icon: QrCode,
     },
-    {
-      href: "/bookings-admin/revenue",
-      label: t(lang, "Revenue", "आय"),
-      description: t(lang, "Payments and statements", "भुक्तानी र विवरण"),
-      icon: Wallet,
-    },
   ];
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-primary-text">
-            {t(lang, "Today at your venue", "आज तपाईंको स्थानमा")}
-          </p>
-          <h1 className="mt-1 text-2xl font-semibold text-foreground font-heading">
-            {t(lang, `Here's what's happening, ${firstName}`, `${firstName}जी, आज यो भइरहेको छ`)}
-          </h1>
+          <p className="text-xs font-semibold uppercase tracking-[0.14em] text-primary-text">{t(lang, "Business overview", "व्यवसाय अवलोकन")}</p>
+          <h1 className="mt-1 text-2xl font-semibold text-foreground font-heading">{restaurant?.name ?? "Bookings"}</h1>
           <p className="text-muted-foreground text-sm mt-1">
             {t(
               lang,
@@ -208,6 +203,8 @@ export default async function BookingsDashboardPage() {
           <span className="text-xs font-normal opacity-70">{t(lang, "Plan", "योजना")}</span>
         </span>
       </div>
+
+      <DashboardRevenue summary={revenueSummary} currency={currency} language={lang} showOrders={false} showBookings topServices={topPerformers.services} basePath="/bookings-admin" />
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         {stats.map(({ label, value, hint, icon: Icon, color, bg, href }) => (

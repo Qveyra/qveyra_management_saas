@@ -101,6 +101,12 @@ describe("central admin route policy", () => {
     }
   });
 
+  it("limits customer management to businesses with ordering or booking", () => {
+    expect(isAdminRouteAllowed("/admin/customers", ctxWith(["ordering"]))).toBe(true);
+    expect(isAdminRouteAllowed("/admin/customers", ctxWith(["bookings"]))).toBe(true);
+    expect(isAdminRouteAllowed("/admin/customers", ctxWith(["digital_menu"]))).toBe(false);
+  });
+
   it("does not require QR tables for ordering pages", () => {
     const ordering = ctxWith(["ordering", "order_management"]);
     expect(isAdminRouteAllowed("/admin/service", ordering)).toBe(true);
@@ -120,10 +126,13 @@ describe("feature-driven navigation", () => {
     expect(links).not.toContain("/admin/menu");
     expect(links).not.toContain("/admin/tables");
     expect(links).not.toContain("/admin/orders");
+    expect(links).toContain("/admin/customers");
+    expect(links).not.toContain("/admin/revenue");
 
     const bookingWorkspace = hrefs(buildAdminNav({ language: "EN", basePath: "/bookings-admin", bookingOnly: true, ctx }));
     expect(bookingWorkspace).toContain("/bookings-admin/bookings");
     expect(bookingWorkspace).not.toContain("/bookings-admin/menu");
+    expect(bookingWorkspace).not.toContain("/bookings-admin/revenue");
   });
 
   it("shows a catalogue link when either catalogue feature is enabled", () => {
@@ -138,6 +147,7 @@ describe("feature-driven navigation", () => {
     expect(links).not.toContain("/admin/tables");
     expect(links).not.toContain("/admin/service");
     expect(links).not.toContain("/admin/orders");
+    expect(links).not.toContain("/admin/revenue");
   });
 });
 

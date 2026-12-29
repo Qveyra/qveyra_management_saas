@@ -13,12 +13,11 @@ export const dynamic = "force-dynamic";
 async function getOverview() {
   const now = new Date();
 
-  const [restaurantCount, activeCount, starCount, expiringCount, planBreakdown, recentActivity, plans] =
+  const [restaurantCount, activeCount, starCount, planBreakdown, recentActivity, plans] =
     await Promise.all([
       prisma.restaurant.count(),
       prisma.restaurant.count({ where: { isActive: true } }),
       prisma.restaurant.count({ where: { starNumber: { not: null } } }),
-      prisma.restaurant.count({ where: attentionNeededWhere(now) }),
       prisma.restaurant.groupBy({ by: ["plan"], _count: true }),
       listActivity({ limit: 8 }),
       prisma.plan.findMany({ select: { id: true, name: true } }),

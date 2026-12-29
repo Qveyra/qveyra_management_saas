@@ -9,7 +9,7 @@ import {
   todayBusinessDate,
 } from "@/lib/business-date";
 
-export type RevenueRange = "week" | "month" | "sixMonths" | "year";
+export type RevenueRange = "today" | "yesterday" | "week" | "month" | "thisMonth" | "lastMonth" | "sixMonths" | "year";
 
 export interface RevenueRangeOption {
   value: RevenueRange;
@@ -18,8 +18,12 @@ export interface RevenueRangeOption {
 }
 
 export const REVENUE_RANGES: RevenueRangeOption[] = [
+  { value: "today", label: "Today", labelNep: "आज" },
+  { value: "yesterday", label: "Yesterday", labelNep: "हिजो" },
   { value: "week", label: "Past week", labelNep: "पछिल्लो हप्ता" },
   { value: "month", label: "Past month", labelNep: "पछिल्लो महिना" },
+  { value: "thisMonth", label: "This month", labelNep: "यो महिना" },
+  { value: "lastMonth", label: "Last month", labelNep: "अघिल्लो महिना" },
   { value: "sixMonths", label: "Past 6 months", labelNep: "पछिल्ला ६ महिना" },
   { value: "year", label: "Past year", labelNep: "पछिल्लो वर्ष" },
 ];
@@ -94,6 +98,20 @@ export function resolveRevenueWindow(
 
   const range = parseRevenueRange(params.range);
   switch (range) {
+    case "today":
+      return { from: today, to: today, bucket: "day", custom: false, preset: range };
+    case "yesterday": {
+      const yesterday = addBusinessDays(today, -1);
+      return { from: yesterday, to: yesterday, bucket: "day", custom: false, preset: range };
+    }
+    case "thisMonth":
+      return { from: startOfBusinessMonth(0, now), to: today, bucket: "day", custom: false, preset: range };
+    case "lastMonth": {
+      const firstThisMonth = startOfBusinessMonth(0, now);
+      const to = addBusinessDays(firstThisMonth, -1);
+      const from = startOfBusinessMonth(1, now);
+      return { from, to, bucket: "day", custom: false, preset: range };
+    }
     case "month":
       return {
         from: addBusinessDays(today, -29),
@@ -226,12 +244,15 @@ function buildBuckets(window: RevenueWindow): {
 export async function getRevenueSummary(
   restaurantId: string,
   params: RevenueSearchParams = {},
-  now = new Date()
+  now = new Date(),
+  includePayments = true,
+  allowedTypes?: Array<"ORDER" | "BOOKING">
 ): Promise<RevenueSummary> {
   const window = resolveRevenueWindow(params, now);
   const where = {
     restaurantId,
     businessDate: { gte: window.from, lte: window.to },
+    ...(allowedTypes ? { type: { in: allowedTypes } } : {}),
   };
 
   const paymentCount = await prisma.payment.count({ where });
@@ -256,7 +277,7 @@ export async function getRevenueSummary(
       _count: { _all: true },
       orderBy: { businessDate: "asc" },
     }),
-    prisma.payment.findMany({
+    includePayments ? prisma.payment.findMany({
       where,
       orderBy: [{ paidAt: "desc" }, { id: "desc" }],
       skip: (page - 1) * REVENUE_PAGE_SIZE,
@@ -283,7 +304,7 @@ export async function getRevenueSummary(
           },
         },
       },
-    }),
+    }) : Promise.resolve([]),
   ]);
 
   let orderRevenue = 0;
