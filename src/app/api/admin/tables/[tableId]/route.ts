@@ -21,6 +21,13 @@ export async function DELETE(
   const table = await prisma.table.findFirst({ where: { id: tableId, restaurantId } });
   if (!table) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
+  // Table -> session -> orders is a cascading relation. Never delete a table
+  // that has session history, since that would erase financial/order records.
+  const sessionHistory = await prisma.tableSession.count({ where: { tableId, restaurantId } });
+  if (sessionHistory > 0) {
+    return NextResponse.json({ error: "This table has session history and cannot be deleted. Keep it to preserve order and payment records." }, { status: 409 });
+  }
+
   await prisma.table.delete({ where: { id: tableId } });
   return NextResponse.json({ success: true });
 }

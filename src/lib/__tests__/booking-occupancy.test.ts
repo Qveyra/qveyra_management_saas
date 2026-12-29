@@ -7,6 +7,7 @@ import {
   venuesNeededForGuests,
 } from "@/lib/booking-occupancy";
 import { quoteEarlyFinishDiscount } from "@/lib/booking-pricing";
+import { bookingCompletionError, bookingWindowError } from "@/lib/booking-time";
 
 const baseService = {
   type: "POOL",
@@ -98,6 +99,54 @@ describe("business-aware slot occupancy", () => {
     });
     expect(check.ok).toBe(false);
     if (!check.ok) expect(check.error).toMatch(/3 of 3 pool slots booked, 0 left/);
+  });
+
+  it("counts multi-day reservations against slots on later days", () => {
+    const result = computeSlotOccupancy({
+      service: { ...baseService, type: "ROOM", venueCount: 1 },
+      bookingDate: "2026-12-27",
+      now: beforeDay,
+      bookings: [
+        { bookingDate: "2026-12-26", startMinutes: 14 * 60, durationMinutes: 48 * 60, guests: 1 },
+      ],
+    });
+    expect(result.slots[0]).toMatchObject({ bookedVenues: 1, remainingVenues: 0, isFull: true });
+  });
+
+  it("rejects a range that overlaps an existing multi-day reservation", () => {
+    const result = checkRangeCapacity({
+      service: { ...baseService, type: "ROOM", venueCount: 1 },
+      bookingDate: "2026-12-27",
+      startMinutes: 14 * 60,
+      durationMinutes: 24 * 60,
+      guests: 1,
+      bookings: [
+        { bookingDate: "2026-12-26", startMinutes: 14 * 60, durationMinutes: 48 * 60, guests: 1 },
+      ],
+    });
+    expect(result.ok).toBe(false);
+  });
+});
+
+describe("booking time and completion guards", () => {
+  const now = new Date("2026-12-29T15:47:00.000Z"); // 9:32 PM in Kathmandu
+
+  it("rejects passed dates and times and accepts a future slot today", () => {
+    expect(bookingWindowError({ bookingDate: "2026-12-29", startMinutes: 9 * 60, now })).toMatch(/already passed/);
+    expect(bookingWindowError({ bookingDate: "2026-12-28", startMinutes: 23 * 60, now })).toMatch(/already passed/);
+    expect(bookingWindowError({ bookingDate: "2026-12-30", startMinutes: 9 * 60, now })).toBeNull();
+  });
+
+  it("enforces the configured maximum booking window", () => {
+    expect(bookingWindowError({ bookingDate: "2028-01-01", startMinutes: 600, now })).toMatch(/up to 365 days/);
+  });
+
+  it("blocks premature completion unless staff explicitly checks out an active booking", () => {
+    const date = "2026-12-29";
+    const startMinutes = 21 * 60;
+    expect(bookingCompletionError({ bookingDate: date, startMinutes, durationMinutes: 120, now })).toMatch(/cannot be completed/);
+    expect(bookingCompletionError({ bookingDate: date, startMinutes, durationMinutes: 120, now, earlyCheckout: true })).toBeNull();
+    expect(bookingCompletionError({ bookingDate: date, startMinutes: 22 * 60, durationMinutes: 60, now, earlyCheckout: true })).toMatch(/after the booking has started/);
   });
 });
 

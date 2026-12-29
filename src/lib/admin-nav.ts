@@ -8,13 +8,13 @@ import {
   Bell,
   HandPlatter,
   CalendarCheck,
-  Wallet,
   Package,
   Star,
+  Users,
 } from "lucide-react";
 import { t } from "@/lib/i18n";
 import type { AdminAccessContext } from "@/lib/admin-access";
-import { canBookings, canManageMenu, canManageOrders, canSeeRevenue, canTakeOrders, canUseMenu, canUseQrTables } from "@/lib/admin-access";
+import { canBookings, canManageMenu, canManageOrders, canTakeOrders, canUseMenu, canUseQrTables } from "@/lib/admin-access";
 
 export type NavItem = {
   href: string;
@@ -47,7 +47,6 @@ export function buildAdminNav(opts: {
         items: [
           { href: `${base}/services`, label: t(language, "Services", "सेवाहरू"), icon: Package, featureKey: "bookings" },
           { href: `${base}/bookings`, label: t(language, "Bookings & QR", "बुकिङ र QR"), icon: QrCode, featureKey: "bookings" },
-          { href: `${base}/revenue`, label: t(language, "Revenue", "आय"), icon: Wallet, featureKey: "bookings" },
         ],
       },
       {
@@ -67,7 +66,7 @@ export function buildAdminNav(opts: {
   const showTables = ctx ? canUseQrTables(ctx) : true;
   const showMenu = ctx ? canUseMenu(ctx) : true;
   const showBookings = ctx ? canBookings(ctx) : false;
-  const showRevenue = ctx ? canSeeRevenue(ctx) : true;
+  const showCustomers = showOrdering || showBookings;
   void canManageMenu; // menu_management is enforced inside menu pages/APIs.
 
   const catalogueLabel =
@@ -83,12 +82,12 @@ export function buildAdminNav(opts: {
   if (showTables) operations.push({ href: `${base}/tables`, label: t(language, "Tables", "टेबलहरू"), icon: QrCode, featureKey: "qr_tables" });
   if (showMenu) operations.push({ href: `${base}/menu`, label: catalogueLabel, icon: UtensilsCrossed, featureKey: "digital_menu" });
 
-  const bookingsMoney: NavItem[] = [];
+  const businessItems: NavItem[] = [];
   if (showBookings) {
-    bookingsMoney.push({ href: `${base}/bookings/services`, label: t(language, "Bookable services", "बुक हुने सेवाहरू"), icon: Package, featureKey: "bookings" });
-    bookingsMoney.push({ href: `${base}/bookings`, label: t(language, "Bookings & QR", "बुकिङ र QR"), icon: CalendarCheck, featureKey: "bookings" });
+    businessItems.push({ href: `${base}/bookings/services`, label: t(language, "Bookable services", "बुक हुने सेवाहरू"), icon: Package, featureKey: "bookings" });
+    businessItems.push({ href: `${base}/bookings`, label: t(language, "Bookings & QR", "बुकिङ र QR"), icon: CalendarCheck, featureKey: "bookings" });
   }
-  if (showRevenue) bookingsMoney.push({ href: `${base}/revenue`, label: t(language, "Revenue", "आय"), icon: Wallet });
+  if (showCustomers) businessItems.push({ href: `${base}/customers`, label: t(language, "Our Customers", "हाम्रा ग्राहकहरू"), icon: Users });
 
   const groups: NavGroup[] = [
     {
@@ -97,7 +96,7 @@ export function buildAdminNav(opts: {
     },
   ];
   if (operations.length > 0) groups.push({ label: t(language, "Operations", "सञ्चालन"), items: operations });
-  if (bookingsMoney.length > 0) groups.push({ label: t(language, "Bookings & money", "बुकिङ र आय"), items: bookingsMoney });
+  if (businessItems.length > 0) groups.push({ label: t(language, "Business", "व्यवसाय"), items: businessItems });
   groups.push({
     label: t(language, "Manage", "व्यवस्थापन"),
     items: [

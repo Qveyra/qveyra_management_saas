@@ -11,7 +11,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/components/ui/toast";
-import { signOut } from "next-auth/react";
+import { logoutAction } from "@/app/actions/logout";
 import { useState } from "react";
 import { Switch } from "@/components/ui/switch";
 import { Loader2, Save, Percent, Languages, CalendarCheck, Palette, Check } from "lucide-react";
@@ -141,7 +141,7 @@ export default function SettingsClient({ restaurant, redirectTo = "/admin", capa
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
-      await signOut({ callbackUrl: "/login" });
+      await logoutAction();
     } catch {
       toast({ title: "Failed to change password", variant: "destructive" });
     } finally {

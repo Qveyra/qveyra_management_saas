@@ -216,6 +216,7 @@ export default function BookingsClient({
         body: JSON.stringify({
           status: "COMPLETED",
           chargeMode,
+          earlyCheckout: usedMinutes < booking.durationMinutes,
           ...(chargeMode === "EARLY_DISCOUNT" ? { usedMinutes } : {}),
         }),
       });

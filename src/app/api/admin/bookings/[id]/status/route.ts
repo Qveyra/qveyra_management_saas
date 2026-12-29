@@ -9,6 +9,7 @@ const statusSchema = z.object({
   // Optional early-finish billing choice when completing a booking.
   chargeMode: z.enum(["FULL", "EARLY_DISCOUNT"]).optional(),
   usedMinutes: z.number().int().min(0).max(1440).optional(),
+  earlyCheckout: z.boolean().optional(),
 }).superRefine((value, ctx) => {
   if (value.chargeMode === "EARLY_DISCOUNT" && value.usedMinutes === undefined) {
     ctx.addIssue({
@@ -41,6 +42,7 @@ export async function PATCH(
   const result = await updateBookingStatus(id, restaurantId, parsed.data.status, {
     chargeMode: parsed.data.chargeMode,
     usedMinutes: parsed.data.usedMinutes,
+    earlyCheckout: parsed.data.earlyCheckout,
   });
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: 400 });
   return NextResponse.json({ success: true, quote: result.quote ?? null });

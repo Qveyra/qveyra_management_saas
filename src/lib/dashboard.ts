@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { startOfBusinessDay, todayInRestaurantTz } from "@/lib/db";
 import { formatCurrency, formatDateShort } from "@/lib/utils";
 import { bookingServiceName, minutesToLabel } from "@/lib/booking-time";
+import { DAY_MS } from "@/lib/business-date";
 
 export interface AttentionDetail {
   id: string;
@@ -80,7 +81,7 @@ function itemSummary(items: { menuItemName: string; quantity: number }[]): strin
  */
 export async function getDashboardOverview(
   restaurantId: string,
-  options: { currency: string; bookingsEnabled: boolean; restaurantName: string }
+  options: { currency: string; bookingsEnabled: boolean; restaurantName: string; tablesEnabled?: boolean; catalogueEnabled?: boolean }
 ) {
   const today = startOfBusinessDay();
   const dateKey = todayInRestaurantTz();
@@ -249,10 +250,10 @@ export async function getDashboardOverview(
   const firstBookingDate = pendingBookingDates[0]?.bookingDate;
 
   const orderDetails: AttentionDetail[] = pendingOrderRows.map((order) => {
-    const tableNumber = order.tableNumber ?? order.tableSession.table.tableNumber;
+    const tableNumber = order.tableNumber ?? order.tableSession?.table.tableNumber;
     return {
       id: `order-${order.id}`,
-      primary: `#${order.orderNumber} · Table ${tableNumber}`,
+      primary: tableNumber == null ? `#${order.orderNumber} · Remote order` : `#${order.orderNumber} · Table ${tableNumber}`,
       secondary: `${timeLabel(order.createdAt)} · ${itemSummary(order.orderItems)}`,
     };
   });
@@ -279,8 +280,10 @@ export async function getDashboardOverview(
     since: Date;
   }>();
   for (const row of kitchenRows) {
-    const sessionId = row.order.tableSession.id;
-    const tableNumber = row.order.tableNumber ?? row.order.tableSession.table.tableNumber;
+    const session = row.order.tableSession;
+    if (!session) continue;
+    const sessionId = session.id;
+    const tableNumber = row.order.tableNumber ?? session.table.tableNumber;
     const group = kitchenGroups.get(sessionId) ?? {
       sessionId,
       tableNumber,
@@ -316,7 +319,7 @@ export async function getDashboardOverview(
       labelNep: "स्वीकार गर्नुपर्ने नयाँ अर्डर",
       hintEn: orderDetails[0] ? `Newest ${orderDetails[0].secondary.split(" · ")[0]}` : "Customers are waiting for a reply",
       hintNep: orderDetails[0] ? `नयाँ ${orderDetails[0].secondary.split(" · ")[0]}` : "ग्राहकहरू जवाफ पर्खिरहेका छन्",
-      href: pendingOrderRows[0] ? `/admin/orders?session=${pendingOrderRows[0].tableSession.id}` : "/admin/orders",
+      href: pendingOrderRows[0]?.tableSession ? `/admin/orders?session=${pendingOrderRows[0].tableSession.id}` : "/admin/orders",
       tone: "violet",
       details: orderDetails,
     },
@@ -432,20 +435,20 @@ export async function getDashboardOverview(
       labelNep: "व्यवसाय विवरण",
       href: "/admin/settings",
     },
-    {
+    ...(options.catalogueEnabled ? [{
       id: "menu",
       done: menuCount > 0,
       labelEn: "Catalogue added",
       labelNep: "क्याटलग थपियो",
       href: "/admin/menu",
-    },
-    {
+    }] : []),
+    ...(options.tablesEnabled ? [{
       id: "tables",
       done: tableCount > 0,
       labelEn: "Tables & QR codes ready",
       labelNep: "टेबल र QR कोड तयार",
       href: "/admin/tables",
-    },
+    }] : []),
     ...(options.bookingsEnabled
       ? [
           {
@@ -467,4 +470,31 @@ export async function getDashboardOverview(
   ];
 
   return { attention, timeline, setup, bookingsToday: todayBookings };
+}
+
+export async function getDashboardTopPerformers(restaurantId: string, from: string, to: string, modules: { orders: boolean; bookings: boolean }) {
+  // Reporting dates are Kathmandu business dates. Convert their midnight to
+  // UTC instants before filtering timestamped order rows.
+  const start = new Date(`${from}T00:00:00+05:45`);
+  const endExclusive = new Date(new Date(`${to}T00:00:00+05:45`).getTime() + DAY_MS);
+  const [products, services] = await Promise.all([
+    modules.orders ? prisma.orderItem.groupBy({
+      by: ["menuItemName"],
+      where: { status: "SERVED", order: { restaurantId, status: "COMPLETED", createdAt: { gte: start, lt: endExclusive } } },
+      _sum: { quantity: true, subtotal: true },
+      orderBy: { _sum: { quantity: "desc" } },
+      take: 5,
+    }) : Promise.resolve([]),
+    modules.bookings ? prisma.booking.groupBy({
+      by: ["serviceName"],
+      where: { restaurantId, status: "COMPLETED", bookingDate: { gte: from, lte: to } },
+      _count: { _all: true },
+      orderBy: { _count: { serviceName: "desc" } },
+      take: 5,
+    }) : Promise.resolve([]),
+  ]);
+  return {
+    products: products.map((item) => ({ name: item.menuItemName, count: item._sum.quantity ?? 0, amount: Number(item._sum.subtotal ?? 0) })),
+    services: services.map((service) => ({ name: service.serviceName ?? "Service", count: service._count._all, amount: 0 })),
+  };
 }
