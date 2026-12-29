@@ -62,12 +62,23 @@ interface Restaurant {
 
 interface Props {
   sessions: SessionData[];
+  remoteOrders?: Array<{
+    id: string;
+    orderNumber: number;
+    status: string;
+    source: string;
+    deliveryAddress: string | null;
+    total: string;
+    createdAt: string;
+    customer: { name: string; phone: string } | null;
+    orderItems: SessionItemData[];
+  }>;
   restaurant?: Restaurant;
   /** Session to bring into view when the dashboard links to a specific table. */
   focusSessionId?: string;
 }
 
-export default function OrdersClient({ sessions, restaurant, focusSessionId }: Props) {
+export default function OrdersClient({ sessions, remoteOrders = [], restaurant, focusSessionId }: Props) {
   const router = useRouter();
   const { toast } = useToast();
   const lang = restaurant?.language ?? "EN";
@@ -319,6 +330,27 @@ export default function OrdersClient({ sessions, restaurant, focusSessionId }: P
         </div>
       )}
 
+      {remoteOrders.length > 0 && (
+        <div className="space-y-3">
+          <h2 className="text-lg font-semibold text-foreground">{t(lang, "Remote Customer Orders", "दूरस्थ ग्राहक अर्डरहरू")}</h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {remoteOrders.map((order) => (
+              <div key={order.id} className="rounded-2xl border border-border bg-card p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold">Order #{order.orderNumber}</p>
+                  <StatusChip status={order.status} label={order.status} />
+                </div>
+                <p className="text-sm">{order.customer?.name} · {order.customer?.phone}</p>
+                {order.deliveryAddress && <p className="text-xs text-muted-foreground">Delivery: {order.deliveryAddress}</p>}
+                <p className="text-sm text-muted-foreground">{order.orderItems.map((item) => `${item.menuItemName} ×${item.quantity}`).join(", ")}</p>
+                <p className="text-sm font-medium">{formatCurrency(Number(order.total), restaurant?.currency ?? "NPR")} · Remote Customer QR</p>
+                <p className="text-xs text-muted-foreground">{new Date(order.createdAt).toLocaleString()}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {open.length === 0 ? (
         <div className="text-center py-16 bg-card rounded-2xl border border-dashed border-border">
           <ClipboardList className="h-10 w-10 text-primary-text mx-auto mb-3" />
@@ -352,6 +384,13 @@ export default function OrdersClient({ sessions, restaurant, focusSessionId }: P
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-lg font-semibold text-foreground font-heading">Table {session.table.tableNumber}</span>
+                  <div className="flex flex-wrap gap-1">
+                    {Array.from(new Set(session.orders.map((order) => order.source))).map((source) => (
+                      <span key={source} className="rounded-full border border-border bg-muted/50 px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                        {source === "REMOTE_CUSTOMER" ? t(lang, "Remote customer", "दूरस्थ ग्राहक") : source === "WAITER" ? t(lang, "Admin / waiter", "एडमिन / वेटर") : t(lang, "Table QR", "टेबल QR")}
+                      </span>
+                    ))}
+                  </div>
                   <StatusChip
                     status={session.status === "ACTIVE" ? "READY" : "COMPLETED"}
                     label={t(lang, session.status === "ACTIVE" ? "Open" : "Closed", session.status === "ACTIVE" ? "खुला" : "बन्द")}

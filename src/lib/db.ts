@@ -367,6 +367,76 @@ export async function createOrder(input: CreateOrderInput) {
   return order;
 }
 
+export async function createRemoteOrder(input: {
+  restaurantId: string;
+  customerId: string;
+  customerToken: string;
+  deliveryAddress?: string | null;
+  notes?: string | null;
+  items: NewOrderInputItem[];
+  clientRequestId?: string | null;
+}) {
+  const order = await prisma.$transaction(async (tx) => {
+    const { builds, subtotalSum } = await buildOrderItems(input.restaurantId, input.items, tx);
+    const restaurant = await tx.restaurant.findUnique({
+      where: { id: input.restaurantId },
+      select: {
+        isTaxEnabled: true,
+        taxRate: true,
+        isServiceChargeEnabled: true,
+        serviceChargeRate: true,
+      },
+    });
+    const taxAmount = restaurant?.isTaxEnabled && restaurant.taxRate
+      ? roundMoney(subtotalSum.mul(restaurant.taxRate).div(100))
+      : new Prisma.Decimal(0);
+    const serviceChargeAmount = restaurant?.isServiceChargeEnabled && restaurant.serviceChargeRate
+      ? roundMoney(subtotalSum.mul(restaurant.serviceChargeRate).div(100))
+      : new Prisma.Decimal(0);
+    const total = roundMoney(subtotalSum.add(taxAmount).add(serviceChargeAmount));
+    const orderNumber = await getNextOrderNumber(input.restaurantId, tx);
+
+    return tx.order.create({
+      data: {
+        orderNumber,
+        restaurantId: input.restaurantId,
+        tableSessionId: null,
+        tableId: null,
+        tableNumber: null,
+        customerId: input.customerId,
+        customerToken: input.customerToken,
+        source: "REMOTE_CUSTOMER",
+        deliveryAddress: input.deliveryAddress?.trim() || null,
+        notes: input.notes?.trim() || null,
+        clientRequestId: input.clientRequestId?.trim() || null,
+        subtotal: subtotalSum,
+        taxAmount,
+        serviceChargeAmount,
+        total,
+        orderItems: { create: builds.map((b) => b.data) },
+      },
+      include: { orderItems: true, customer: true },
+    });
+  });
+
+  const lang = (await prisma.restaurant.findUnique({
+    where: { id: input.restaurantId },
+    select: { language: true },
+  }))?.language ?? "EN";
+  await createNotification({
+    restaurantId: input.restaurantId,
+    type: "NEW_ORDER",
+    title: newOrderTitle(lang, order.orderNumber),
+    message: newOrderMessage(lang, {
+      orderNumber: order.orderNumber,
+      tableNumber: null,
+      itemSummary: order.orderItems.map((i) => `${i.menuItemName} ×${i.quantity}`).join(", "),
+    }),
+    link: `/admin/orders?orderId=${order.id}`,
+  });
+  return order;
+}
+
 interface WaiterOrderInput {
   restaurantId: string;
   tableId: string;
@@ -722,6 +792,18 @@ export async function getAdminSessionOverview(restaurantId: string) {
   });
 }
 
+export async function getRemoteOrders(restaurantId: string) {
+  return prisma.order.findMany({
+    where: { restaurantId, source: "REMOTE_CUSTOMER" },
+    orderBy: { createdAt: "desc" },
+    include: {
+      customer: { select: { name: true, phone: true } },
+      orderItems: true,
+    },
+    take: 300,
+  });
+}
+
 /**
  * Item-based session bill. Totals are computed from every NON-CANCELLED order
  * item in the session (served OR still preparing) — serving never removes an
@@ -1049,8 +1131,6 @@ export async function checkBookingTimeAvailable(input: {
   durationMinutes: number;
   guests?: number;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
-  const windowError = bookingWindowError({ bookingDate: input.bookingDate, startMinutes: input.startMinutes });
-  if (windowError) return { ok: false, error: windowError };
   const service = await prisma.bookableService.findFirst({
     where: { id: input.serviceId, restaurantId: input.restaurantId, isActive: true },
     select: {
@@ -1061,12 +1141,23 @@ export async function checkBookingTimeAvailable(input: {
       closingMinutes: true,
       venueCount: true,
       slotDurationMinutes: true,
+      minimumAdvanceMinutes: true,
+      maximumAdvanceDays: true,
+      bookingCutoffMinutes: true,
+      bufferMinutes: true,
     },
   });
   if (!service) return { ok: false, error: "This service is not available for booking." };
   if (!service.isBookable) {
     return { ok: false, error: "This service is information-only and cannot be booked online." };
   }
+  const windowError = bookingWindowError({
+    bookingDate: input.bookingDate,
+    startMinutes: input.startMinutes,
+    minimumAdvanceMinutes: service.minimumAdvanceMinutes + service.bookingCutoffMinutes,
+    maximumAdvanceDays: service.maximumAdvanceDays,
+  });
+  if (windowError) return { ok: false, error: windowError };
 
   const openLabel = minutesToLabel(service.openingMinutes);
   const closeLabel = minutesToLabel(service.closingMinutes);
@@ -1109,6 +1200,8 @@ export async function createBooking(input: {
   restaurantId: string;
   serviceId: string;
   tableSessionId?: string | null;
+  customerId?: string | null;
+  source?: "CUSTOMER" | "REMOTE_CUSTOMER" | "ADMIN";
   contactName: string;
   contactPhone: string;
   note?: string | null;
@@ -1117,6 +1210,9 @@ export async function createBooking(input: {
   durationMinutes: number;
   guests?: number;
   planId?: string | null;
+  idempotencyKey?: string | null;
+  selectedResourceId?: string | null;
+  seatNumbers?: string[];
 }): Promise<{ ok: true; bookingId: string } | { ok: false; error: string }> {
   const service = await prisma.bookableService.findFirst({
     where: { id: input.serviceId, restaurantId: input.restaurantId, isActive: true },
@@ -1125,6 +1221,13 @@ export async function createBooking(input: {
   if (!service) return { ok: false, error: "Service not found or unavailable" };
   if (!service.isBookable) {
     return { ok: false, error: "This service is information-only and cannot be booked online" };
+  }
+  if (input.idempotencyKey) {
+    const existing = await prisma.booking.findFirst({
+      where: { restaurantId: input.restaurantId, idempotencyKey: input.idempotencyKey },
+      select: { id: true },
+    });
+    if (existing) return { ok: true, bookingId: existing.id };
   }
 
   const restaurant = await prisma.restaurant.findUnique({
@@ -1161,7 +1264,12 @@ export async function createBooking(input: {
   if (durationMinutes <= 0 || input.startMinutes < 0 || input.startMinutes >= 1440) {
     return { ok: false, error: "Invalid slot" };
   }
-  const windowError = bookingWindowError({ bookingDate: input.bookingDate, startMinutes: input.startMinutes });
+  const windowError = bookingWindowError({
+    bookingDate: input.bookingDate,
+    startMinutes: input.startMinutes,
+    minimumAdvanceMinutes: service.minimumAdvanceMinutes + service.bookingCutoffMinutes,
+    maximumAdvanceDays: service.maximumAdvanceDays,
+  });
   if (windowError) return { ok: false, error: windowError };
   // Hourly / same-day services must fit inside the day. Multi-day membership
   // plans intentionally extend past the day boundary.
@@ -1217,6 +1325,8 @@ export async function createBooking(input: {
         serviceId: input.serviceId,
         serviceName: service.name,
         tableSessionId: input.tableSessionId ?? null,
+        customerId: input.customerId ?? null,
+        source: input.source ?? "CUSTOMER",
         contactName: input.contactName,
         contactPhone: input.contactPhone,
         note: input.note ?? null,
@@ -1227,6 +1337,9 @@ export async function createBooking(input: {
         planId: plan?.id ?? null,
         planName: plan?.name ?? null,
         amount,
+        idempotencyKey: input.idempotencyKey?.trim() || null,
+        selectedResourceId: input.selectedResourceId ?? null,
+        seatNumbers: input.seatNumbers ?? [],
       },
       select: { id: true },
     });
@@ -1267,11 +1380,21 @@ export async function updateBookingStatus(
   bookingId: string,
   restaurantId: string,
   status: BookingStatus,
-  options?: { chargeMode?: "FULL" | "EARLY_DISCOUNT"; usedMinutes?: number; earlyCheckout?: boolean }
+  options?: {
+    chargeMode?: "FULL" | "EARLY_DISCOUNT";
+    usedMinutes?: number;
+    earlyCheckout?: boolean;
+    actorId?: string;
+    cancellationReason?: string;
+  }
 ): Promise<{ ok: true; quote?: EarlyFinishQuote } | { ok: false; error: string }> {
   const allowed: Record<BookingStatus, BookingStatus[]> = {
     PENDING: ["ACCEPTED", "REJECTED", "CANCELLED"],
-    ACCEPTED: ["REJECTED", "COMPLETED", "CANCELLED"],
+    ACCEPTED: ["CHECKED_IN", "IN_PROGRESS", "REJECTED", "COMPLETED", "CANCELLED", "NO_SHOW"],
+    CHECKED_IN: ["IN_PROGRESS", "EARLY_CHECKOUT", "COMPLETED", "CANCELLED", "NO_SHOW"],
+    IN_PROGRESS: ["EARLY_CHECKOUT", "COMPLETED", "CANCELLED", "NO_SHOW"],
+    EARLY_CHECKOUT: [],
+    NO_SHOW: [],
     REJECTED: [],
     COMPLETED: [],
     CANCELLED: [],
@@ -1351,6 +1474,44 @@ export async function updateBookingStatus(
     return { ok: true, ...(quote ? { quote } : {}) };
   }
 
+  if (status === "EARLY_CHECKOUT") {
+    const now = new Date();
+    const elapsedMinutes = bookingElapsedMinutes(existing.bookingDate, existing.startMinutes, now);
+    if (elapsedMinutes <= 0) {
+      return { ok: false, error: "Early checkout is available after the booking has started." };
+    }
+    await prisma.booking.update({
+      where: { id: bookingId },
+      data: {
+        status: "EARLY_CHECKOUT",
+        earlyCheckoutAt: now,
+        earlyCheckoutBy: options?.actorId ?? null,
+      },
+    });
+    return { ok: true };
+  }
+
+  if (status === "NO_SHOW") {
+    await prisma.booking.update({
+      where: { id: bookingId },
+      data: { status: "NO_SHOW", noShowAt: new Date() },
+    });
+    return { ok: true };
+  }
+
+  if (status === "CANCELLED") {
+    await prisma.booking.update({
+      where: { id: bookingId },
+      data: {
+        status: "CANCELLED",
+        cancelledAt: new Date(),
+        cancelledBy: options?.actorId ?? null,
+        cancelledReason: options?.cancellationReason?.trim() || null,
+      },
+    });
+    return { ok: true };
+  }
+
   await prisma.booking.update({ where: { id: bookingId }, data: { status } });
   return { ok: true };
 }
@@ -1361,6 +1522,7 @@ export async function getAdminBookings(restaurantId: string, bookingDate?: strin
     orderBy: [{ bookingDate: "desc" }, { startMinutes: "asc" }, { createdAt: "asc" }],
     include: {
       service: { select: { name: true, type: true } },
+      customer: { select: { name: true, phone: true } },
     },
     take: 500,
   });
@@ -1373,6 +1535,7 @@ export async function getAwaitingPaymentBookings(restaurantId: string) {
     orderBy: [{ bookingDate: "asc" }, { startMinutes: "asc" }, { createdAt: "asc" }],
     include: {
       service: { select: { name: true, type: true } },
+      customer: { select: { name: true, phone: true } },
     },
     take: 500,
   });

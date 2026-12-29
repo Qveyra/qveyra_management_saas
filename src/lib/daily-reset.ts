@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/prisma";
-import { startOfBusinessDay, ORDER_HISTORY_RETENTION_HOURS, closeSessionWithPayment } from "@/lib/db";
+import { startOfBusinessDay, closeSessionWithPayment } from "@/lib/db";
+import { bookingEndTimestamp, bookingStartTimestamp } from "@/lib/booking-time";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 export interface DailyResetResult {
   staleSessionsClosed: number;
@@ -9,6 +9,9 @@ export interface DailyResetResult {
   ordersDeleted: number;
   notificationsDeleted: number;
   bookingsDeleted: number;
+  expiredHoldsDeleted: number;
+  bookingsStarted: number;
+  bookingsCompleted: number;
 }
 
 /**
@@ -25,8 +28,6 @@ export interface DailyResetResult {
  */
 export async function runDailyReset(): Promise<DailyResetResult> {
   const businessDayStart = startOfBusinessDay();
-  const retentionCutoff = new Date(Date.now() - ORDER_HISTORY_RETENTION_HOURS * 60 * 60 * 1000);
-  const sessionCutoff = new Date(Date.now() - 30 * DAY_MS);
 
   const [staleSessionCount] = await prisma.$transaction([
     prisma.tableSession.count({ where: { status: "ACTIVE", startedAt: { lt: businessDayStart } } }),
@@ -44,39 +45,64 @@ export async function runDailyReset(): Promise<DailyResetResult> {
     if (result.ok) staleSessionsClosed += 1;
   }
 
-  const orders = await prisma.order.deleteMany({
-    where: { status: { in: ["COMPLETED", "REJECTED"] }, statusChangedAt: { lt: retentionCutoff } },
-  });
+  // Historical orders are preserved. Retention cleanup must never erase table,
+  // customer, payment or revenue evidence.
+  const ordersDeleted = 0;
 
   const notifications = await prisma.notification.deleteMany({
     where: { createdAt: { lt: businessDayStart } },
   });
 
-  const bookings = await prisma.booking.deleteMany({
-    where: { status: { in: ["COMPLETED", "REJECTED", "CANCELLED"] }, createdAt: { lt: retentionCutoff } },
+  // Historical bookings are preserved. Only temporary holds and lifecycle state
+  // are eligible for automatic housekeeping.
+  const expiredHolds = await prisma.bookingHold.deleteMany({
+    where: { expiresAt: { lte: new Date() } },
   });
 
-  let oldSessionsDeleted = 0;
-  try {
-    const oldSessions = await prisma.tableSession.deleteMany({
-      where: { status: "CLOSED", closedAt: { lt: sessionCutoff } },
-    });
-    oldSessionsDeleted = oldSessions.count;
-  } catch {
-    // Orders / bookings may still reference a session through non-cascade
-    // relations; a purge failure is never fatal for the reset.
-    oldSessionsDeleted = -1;
+  const lifecycleCandidates = await prisma.booking.findMany({
+    where: {
+      status: { in: ["ACCEPTED", "CHECKED_IN", "IN_PROGRESS"] },
+    },
+    select: { id: true, bookingDate: true, startMinutes: true, durationMinutes: true, status: true },
+  });
+  const now = Date.now();
+  let bookingsStarted = 0;
+  let bookingsCompleted = 0;
+  for (const booking of lifecycleCandidates) {
+    const start = bookingStartTimestamp(booking.bookingDate, booking.startMinutes);
+    const end = bookingEndTimestamp(booking.bookingDate, booking.startMinutes, booking.durationMinutes);
+    if (start !== null && end !== null) {
+      if (now >= start && now < end && booking.status === "ACCEPTED") {
+        await prisma.booking.update({
+          where: { id: booking.id },
+          data: { status: "IN_PROGRESS" },
+        });
+        bookingsStarted += 1;
+      } else if (now >= end) {
+        await prisma.booking.update({
+          where: { id: booking.id },
+          data: { status: "COMPLETED", completedAt: new Date() },
+        });
+        bookingsCompleted += 1;
+      }
+    }
   }
 
+  // Preserve closed session history; no session deletion is performed.
+  const oldSessionsDeleted = 0;
+
   console.log(
-    `[daily-reset] staleSessions=${staleSessionCount} closed=${staleSessionsClosed} orders=${orders.count} notifications=${notifications.count} bookings=${bookings.count}`
+    `[daily-reset] staleSessions=${staleSessionCount} closed=${staleSessionsClosed} notifications=${notifications.count} expiredHolds=${expiredHolds.count} started=${bookingsStarted} completed=${bookingsCompleted}`
   );
 
   return {
     staleSessionsClosed,
     oldSessionsDeleted,
-    ordersDeleted: orders.count,
+    ordersDeleted,
     notificationsDeleted: notifications.count,
-    bookingsDeleted: bookings.count,
+    bookingsDeleted: 0,
+    expiredHoldsDeleted: expiredHolds.count,
+    bookingsStarted,
+    bookingsCompleted,
   };
 }

@@ -33,7 +33,28 @@ const customerSchema = z.object({
 export async function GET(request: Request) {
   const authScope = await scope();
   if (authScope.error) return authScope.error;
-  const search = new URL(request.url).searchParams.get("q")?.trim() ?? "";
+  const { searchParams } = new URL(request.url);
+  const customerId = searchParams.get("id")?.trim();
+  if (customerId) {
+    const customer = await prisma.businessCustomer.findFirst({
+      where: { id: customerId, restaurantId: authScope.restaurantId },
+      include: {
+        orders: {
+          orderBy: { createdAt: "desc" },
+          take: 50,
+          include: { orderItems: true },
+        },
+        bookings: {
+          orderBy: { createdAt: "desc" },
+          take: 50,
+          include: { service: { select: { name: true, type: true } } },
+        },
+      },
+    });
+    if (!customer) return NextResponse.json({ error: "Customer not found" }, { status: 404 });
+    return NextResponse.json(customer);
+  }
+  const search = searchParams.get("q")?.trim() ?? "";
   const customers = await prisma.businessCustomer.findMany({
     where: { restaurantId: authScope.restaurantId, ...(search ? { OR: [{ name: { contains: search, mode: "insensitive" as const } }, { phone: { contains: normalizePhone(search) } }] } : {}) },
     orderBy: [{ isActive: "desc" }, { name: "asc" }],

@@ -19,6 +19,8 @@ interface BookingService {
 
 interface Booking {
   id: string;
+  source?: string;
+  customer?: { name: string; phone: string } | null;
   contactName: string;
   contactPhone: string;
   note: string | null;
@@ -503,6 +505,11 @@ export default function BookingsClient({
                   <div className="flex items-center gap-2 flex-wrap">
                     <p className="font-semibold text-foreground">{b.contactName || t(language, "Guest", "पाहुना")}</p>
                     {statusBadge(b.status)}
+                    {b.source && (
+                      <span className="rounded-full border border-border px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                        {b.source === "REMOTE_CUSTOMER" ? "Remote Customer QR" : b.source === "ADMIN" ? "Admin" : "Table / Customer"}
+                      </span>
+                    )}
                     <span
                       className="step-pill"
                       data-state={b.status === "PENDING" ? "current" : b.status === "ACCEPTED" ? "todo" : "done"}

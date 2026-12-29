@@ -17,6 +17,8 @@ export default function CustomersClient({ slug }: Props) {
   const [query, setQuery] = React.useState("");
   const [loading, setLoading] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
+  const [selectedCustomer, setSelectedCustomer] = React.useState<any | null>(null);
+  const [historyLoading, setHistoryLoading] = React.useState(false);
   const [form, setForm] = React.useState({ name: "", phone: "", email: "", address: "", notes: "" });
   const origin = React.useSyncExternalStore(() => () => {}, () => window.location.origin, () => "");
   const customerUrl = origin ? `${origin}/r/${slug}/customer` : "";
@@ -62,6 +64,20 @@ export default function CustomersClient({ slug }: Props) {
     if (!response.ok) toast({ title: data.error || "Could not update customer", variant: "destructive" }); else { toast({ title: "Customer updated", variant: "success" }); await load(); }
   };
 
+  const viewHistory = async (customer: Customer) => {
+    setHistoryLoading(true);
+    try {
+      const response = await fetch(`/api/admin/customers?id=${encodeURIComponent(customer.id)}`);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not load customer history");
+      setSelectedCustomer(data);
+    } catch (error) {
+      toast({ title: error instanceof Error ? error.message : "Could not load customer history", variant: "destructive" });
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
   const downloadQr = async () => {
     if (!customerUrl) return;
     try {
@@ -75,7 +91,7 @@ export default function CustomersClient({ slug }: Props) {
     <div><h1 className="text-2xl font-bold text-foreground">Our Customers</h1><p className="text-sm text-muted-foreground mt-1">Manage regular customers and share a reusable link for remote enquiries.</p></div>
     <Card><CardHeader><CardTitle className="flex items-center gap-2 text-base"><QrCode className="w-4 h-4" />Customer QR Code</CardTitle></CardHeader><CardContent className="flex flex-col sm:flex-row gap-5 items-start">
       <div className="p-2 border rounded-xl bg-white"><QRCodeSVG value={customerUrl || `/r/${slug}/customer`} size={144} includeMargin /></div>
-      <div className="space-y-2 flex-1"><p className="text-sm font-medium">Share this link with your customers</p><p className="text-sm text-muted-foreground">Customers can open the public catalogue from home. Registered customers can contact your business to arrange an order or booking.</p><code className="block text-xs break-all rounded bg-muted p-2">{customerUrl || `/r/${slug}/customer`}</code>
+      <div className="space-y-2 flex-1"><p className="text-sm font-medium">Share this link with your customers</p><p className="text-sm text-muted-foreground">Customers can browse from home. Registered and verified customers can place enabled remote orders or bookings; unregistered customers remain browse-only.</p><code className="block text-xs break-all rounded bg-muted p-2">{customerUrl || `/r/${slug}/customer`}</code>
         <div className="flex gap-2 flex-wrap"><Button size="sm" variant="outline" disabled={!customerUrl} onClick={() => navigator.clipboard.writeText(customerUrl).then(() => toast({ title: "Customer link copied", variant: "success" })).catch(() => toast({ title: "Could not copy link", variant: "destructive" }))}><Copy className="w-4 h-4 mr-1"/>Copy link</Button><Button size="sm" variant="outline" disabled={!customerUrl} onClick={() => void downloadQr()}>Download QR</Button><Button size="sm" variant="outline" onClick={() => window.print()}><Printer className="w-4 h-4 mr-1"/>Print</Button></div>
       </div>
     </CardContent></Card>
@@ -89,8 +105,12 @@ export default function CustomersClient({ slug }: Props) {
         <Button disabled={saving} className="w-full">{saving ? "Saving…" : "Add customer"}</Button>
       </form></CardContent></Card>
       <Card><CardHeader><CardTitle className="text-base flex items-center gap-2"><Users className="w-4 h-4"/>Customer list</CardTitle><div className="relative mt-3"><Search className="absolute left-3 top-2.5 w-4 h-4 text-muted-foreground"/><Input className="pl-9" placeholder="Search name or mobile" value={query} onChange={e => setQuery(e.target.value)}/></div></CardHeader><CardContent>
-        {loading ? <p className="py-8 text-center text-sm text-muted-foreground">Loading customers…</p> : customers.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No customers found. Add your first customer to get started.</p> : <div className="divide-y">{customers.map(customer => <div key={customer.id} className="py-3 flex flex-col sm:flex-row sm:items-center gap-3 justify-between"><div className="min-w-0"><p className="font-medium">{customer.name} <span className={`text-xs ml-1 ${customer.isActive ? "text-emerald-700" : "text-muted-foreground"}`}>{customer.isActive ? "Active" : "Inactive"}</span></p><p className="text-sm text-muted-foreground">{customer.phone}{customer.email ? ` · ${customer.email}` : ""}</p><p className="mt-1 text-xs text-muted-foreground flex gap-3"><span className="inline-flex items-center gap-1"><ShoppingBag className="w-3 h-3"/>{customer._count.orders} orders</span><span className="inline-flex items-center gap-1"><CalendarDays className="w-3 h-3"/>{customer._count.bookings} bookings</span></p></div><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => void edit(customer)}>Edit</Button><Button size="sm" variant="outline" onClick={() => void toggle(customer)}>{customer.isActive ? "Deactivate" : "Activate"}</Button></div></div>)}</div>}
+        {loading ? <p className="py-8 text-center text-sm text-muted-foreground">Loading customers…</p> : customers.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No customers found. Add your first customer to get started.</p> : <div className="divide-y">{customers.map(customer => <div key={customer.id} className="py-3 flex flex-col sm:flex-row sm:items-center gap-3 justify-between"><div className="min-w-0"><p className="font-medium">{customer.name} <span className={`text-xs ml-1 ${customer.isActive ? "text-emerald-700" : "text-muted-foreground"}`}>{customer.isActive ? "Active" : "Inactive"}</span></p><p className="text-sm text-muted-foreground">{customer.phone}{customer.email ? ` · ${customer.email}` : ""}</p><p className="mt-1 text-xs text-muted-foreground flex gap-3"><span className="inline-flex items-center gap-1"><ShoppingBag className="w-3 h-3"/>{customer._count.orders} orders</span><span className="inline-flex items-center gap-1"><CalendarDays className="w-3 h-3"/>{customer._count.bookings} bookings</span></p></div><div className="flex gap-2"><Button size="sm" variant="outline" disabled={historyLoading} onClick={() => void viewHistory(customer)}>History</Button><Button size="sm" variant="outline" onClick={() => void edit(customer)}>Edit</Button><Button size="sm" variant="outline" onClick={() => void toggle(customer)}>{customer.isActive ? "Deactivate" : "Activate"}</Button></div></div>)}</div>}
       </CardContent></Card>
     </div>
+    {selectedCustomer && <Card><CardHeader><CardTitle className="text-base">Customer history · {selectedCustomer.name}</CardTitle></CardHeader><CardContent className="grid md:grid-cols-2 gap-4">
+      <div><p className="font-medium mb-2">Orders</p>{selectedCustomer.orders?.length ? <div className="space-y-2">{selectedCustomer.orders.map((order: any) => <div key={order.id} className="rounded border p-3 text-sm"><p>#{order.orderNumber} · {order.status} · {order.source}</p><p className="text-muted-foreground">{order.orderItems?.map((item: any) => `${item.menuItemName} ×${item.quantity}`).join(", ")}</p></div>)}</div> : <p className="text-sm text-muted-foreground">No orders yet.</p>}</div>
+      <div><p className="font-medium mb-2">Bookings</p>{selectedCustomer.bookings?.length ? <div className="space-y-2">{selectedCustomer.bookings.map((booking: any) => <div key={booking.id} className="rounded border p-3 text-sm"><p>{booking.service?.name || booking.serviceName || "Service"} · {booking.status} · {booking.source}</p><p className="text-muted-foreground">{booking.bookingDate} at {booking.startMinutes}</p></div>)}</div> : <p className="text-sm text-muted-foreground">No bookings yet.</p>}</div>
+    </CardContent></Card>}
   </div>;
 }

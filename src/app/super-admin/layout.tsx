@@ -2,7 +2,7 @@ import { requireSuperAdmin } from "@/lib/auth-guard";
 import Link from "next/link";
 import AuthStateWatcher from "@/components/admin/AuthStateWatcher";
 import { LayoutDashboard, Building2, BadgeCheck, Settings, ScrollText, LogOut } from "lucide-react";
-import { signOut } from "@/lib/auth";
+import { logoutAction } from "@/app/actions/logout";
 
 export default async function SuperAdminLayout({ children }: { children: React.ReactNode }) {
   await requireSuperAdmin();
@@ -30,7 +30,7 @@ export default async function SuperAdminLayout({ children }: { children: React.R
             </div>
             <span className="font-bold">Qveyra · Super Admin</span>
           </Link>
-          <form action={async () => { "use server"; await signOut({ redirectTo: "/login" }); }}>
+          <form action={logoutAction}>
             <button type="submit" className="flex items-center gap-2 px-3 py-1.5 rounded-lg border border-white/20 text-white/70 text-sm hover:border-red-500/40 hover:text-red-400 transition-colors">
               <LogOut className="w-4 h-4" />
               Logout

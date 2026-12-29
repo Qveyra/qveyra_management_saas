@@ -1,5 +1,5 @@
 import { requireRestaurantAdmin } from "@/lib/auth-guard";
-import { getAdminSessionOverview, getRestaurantById } from "@/lib/db";
+import { getAdminSessionOverview, getRestaurantById, getRemoteOrders } from "@/lib/db";
 import { t } from "@/lib/i18n";
 import OrdersClient from "./OrdersClient";
 import { requireAdminPageAccess } from "@/lib/admin-page-guard";
@@ -15,9 +15,10 @@ export default async function OrdersPage({
   const user = await requireRestaurantAdmin();
   await requireAdminPageAccess(user.restaurantId!, "/admin/orders");
   const { session } = await searchParams;
-  const [sessions, restaurant] = await Promise.all([
+  const [sessions, restaurant, remoteOrders] = await Promise.all([
     getAdminSessionOverview(user.restaurantId!),
     getRestaurantById(user.restaurantId!),
+    getRemoteOrders(user.restaurantId!),
   ]);
 
   return (
@@ -32,6 +33,7 @@ export default async function OrdersPage({
       </div>
       <OrdersClient
         sessions={JSON.parse(JSON.stringify(sessions))}
+        remoteOrders={JSON.parse(JSON.stringify(remoteOrders))}
         restaurant={restaurant ? JSON.parse(JSON.stringify(restaurant)) : undefined}
         focusSessionId={session ?? undefined}
       />

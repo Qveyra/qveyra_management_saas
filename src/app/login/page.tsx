@@ -60,7 +60,8 @@ function LoginForm() {
       const session = await getSession();
       const role = (session?.user as { role?: string } | undefined)?.role;
 
-      router.push(role === "SUPER_ADMIN" ? "/super-admin" : "/admin");
+      router.replace(role === "SUPER_ADMIN" ? "/super-admin" : "/admin");
+      router.refresh();
     } catch (err) {
       console.error("Login submission error:", err);
       setError("Something went wrong. Please try again.");
@@ -152,7 +153,7 @@ function LoginForm() {
 
 export default function LoginPage() {
   return (
-    <div className="min-h-screen bg-muted flex items-center justify-center p-6">
+    <div className="min-h-screen bg-muted flex items-center justify-center p-4 sm:p-6">
       <div className="w-full max-w-md">
         <div className="text-center mb-8 flex flex-col items-center">
           <BrandMark showWordmark={false} iconClassName="h-14 w-14 rounded-2xl" />

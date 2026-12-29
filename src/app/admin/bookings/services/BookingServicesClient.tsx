@@ -53,6 +53,7 @@ interface BookableService {
   id: string;
   name: string;
   type: "ROOM" | "POOL" | "TABLE_GAME" | "ADVENTURE" | "OTHER";
+  bookingModel?: "EXCLUSIVE_RESOURCE" | "SHARED_CAPACITY" | "APPOINTMENT" | "TICKET_SEAT" | "MULTI_DAY" | "SCHEDULED_SESSION";
   description: string | null;
   price: string;
   imageUrl: string | null;
@@ -105,6 +106,8 @@ export default function BookingServicesClient({
   const [saving, setSaving] = React.useState(false);
   const [deletingId, setDeletingId] = React.useState<string | null>(null);
   const [imageUrl, setImageUrl] = React.useState("");
+  const [priceDrafts, setPriceDrafts] = React.useState<Record<string, string>>({});
+  const [savingPriceId, setSavingPriceId] = React.useState<string | null>(null);
   const [uploading, setUploading] = React.useState(false);
   const [defaultType, setDefaultType] = React.useState("OTHER");
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -166,6 +169,7 @@ export default function BookingServicesClient({
     const payload = {
       name: String(body.name).trim(),
       type: String(body.type),
+      bookingModel: String(body.bookingModel || "SHARED_CAPACITY"),
       description: body.description ? String(body.description).trim() : null,
       price: Number(body.price),
       imageUrl: imageUrl.trim() || null,
@@ -297,6 +301,35 @@ export default function BookingServicesClient({
     } else {
       setServices((prev) => prev.map((item) => (item.id === s.id ? { ...item, isActive: s.isActive } : item)));
       toast({ title: t(language, "Could not update service", "सेवा अद्यावधिक गर्न सकिएन"), variant: "destructive" });
+    }
+  };
+
+  const updatePrice = async (s: BookableService) => {
+    const raw = priceDrafts[s.id];
+    const price = Number(raw);
+    if (!Number.isFinite(price) || price < 0) {
+      toast({ title: t(language, "Enter a valid price", "मान्य मूल्य हाल्नुहोस्"), variant: "destructive" });
+      return;
+    }
+    setSavingPriceId(s.id);
+    try {
+      const res = await fetch(`/api/admin/booking-services/${s.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ price }),
+      });
+      if (!res.ok) {
+        const error = await res.json().catch(() => ({}));
+        throw new Error(typeof error.error === "string" ? error.error : "Could not update price");
+      }
+      const updated = await res.json();
+      setServices((prev) => prev.map((item) => item.id === s.id ? { ...item, price: String(updated.price) } : item));
+      toast({ title: t(language, "Price updated", "मूल्य अद्यावधिक भयो"), variant: "success" });
+      router.refresh();
+    } catch (error) {
+      toast({ title: error instanceof Error ? error.message : t(language, "Could not update price", "मूल्य अद्यावधिक गर्न सकिएन"), variant: "destructive" });
+    } finally {
+      setSavingPriceId(null);
     }
   };
 
@@ -458,6 +491,17 @@ export default function BookingServicesClient({
                   {SERVICE_TYPES.map((type) => (
                     <option key={type} value={type}>{typeLabel(type, language)}</option>
                   ))}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-muted-foreground">{t(language, "Booking model *", "बुकिङ मोडेल *")}</label>
+                <select name="bookingModel" defaultValue="SHARED_CAPACITY" className="w-full h-10 rounded-lg border border-border bg-card px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring">
+                  <option value="EXCLUSIVE_RESOURCE">{t(language, "Exclusive resource", "विशिष्ट संसाधन")}</option>
+                  <option value="SHARED_CAPACITY">{t(language, "Shared capacity", "साझा क्षमता")}</option>
+                  <option value="APPOINTMENT">{t(language, "Individual appointment", "व्यक्तिगत अपोइन्टमेन्ट")}</option>
+                  <option value="TICKET_SEAT">{t(language, "Ticket / seat", "टिकट / सिट")}</option>
+                  <option value="MULTI_DAY">{t(language, "Multi-day reservation", "बहु-दिन आरक्षण")}</option>
+                  <option value="SCHEDULED_SESSION">{t(language, "Scheduled session / course", "तालिकाबद्ध सत्र / पाठ्यक्रम")}</option>
                 </select>
               </div>
               <div className="space-y-1.5">
@@ -636,17 +680,38 @@ export default function BookingServicesClient({
               </CardHeader>
               <CardContent className="p-0 divide-y">
                 {items.map((s) => (
-                  <div key={s.id} className="flex items-center gap-3 px-5 py-3">
+                  <div key={s.id} className="flex flex-col sm:flex-row sm:items-center gap-3 px-4 sm:px-5 py-3">
                     <p className="flex-1 min-w-0">
                       <span className="text-sm font-medium text-foreground">{s.name}</span>
                       <span className="ml-2 text-xs text-muted-foreground">{formatCurrency(Number(s.price), currency)}</span>
                       {!s.isBookable && <Badge className="ml-2" variant="secondary">{t(language, "Info only", "जानकारी")}</Badge>}
                     </p>
-                    <Switch
-                      checked={s.isActive}
-                      onCheckedChange={() => toggleActive(s)}
-                      aria-label={`Toggle ${s.name}`}
-                    />
+                    <div className="flex items-center gap-2 w-full sm:w-auto">
+                      <Input
+                        aria-label={`${t(language, "Price", "मूल्य")} - ${s.name}`}
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        className="h-9 w-28"
+                        value={priceDrafts[s.id] ?? String(Number(s.price))}
+                        onChange={(event) => setPriceDrafts((prev) => ({ ...prev, [s.id]: event.target.value }))}
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={savingPriceId === s.id}
+                        onClick={() => void updatePrice(s)}
+                        className="shrink-0"
+                      >
+                        {savingPriceId === s.id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : t(language, "Update price", "मूल्य अद्यावधिक")}
+                      </Button>
+                      <Switch
+                        checked={s.isActive}
+                        onCheckedChange={() => toggleActive(s)}
+                        aria-label={`Toggle ${s.name}`}
+                      />
+                    </div>
                   </div>
                 ))}
               </CardContent>

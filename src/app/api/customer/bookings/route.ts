@@ -19,6 +19,7 @@ const createSchema = z.object({
   note: z.string().trim().max(500).optional(),
   sessionId: z.string().optional(),
   planId: z.string().optional(),
+  idempotencyKey: z.string().min(1).max(200).optional(),
 });
 
 export async function POST(req: Request) {
@@ -31,7 +32,7 @@ export async function POST(req: Request) {
     const parsed = await readJson(req, createSchema);
     if (!parsed.ok) return parsed.response;
 
-    const { token, serviceId, bookingDate, startMinutes, durationMinutes, contactName, contactPhone, guests, note, sessionId, planId } =
+    const { token, serviceId, bookingDate, startMinutes, durationMinutes, contactName, contactPhone, guests, note, sessionId, planId, idempotencyKey } =
       parsed.data;
 
     const table = await prisma.table.findFirst({
@@ -95,6 +96,7 @@ export async function POST(req: Request) {
       durationMinutes,
       guests,
       planId,
+      idempotencyKey,
     });
     if (!result.ok) return apiError(result.error, 409, { requestId });
     return NextResponse.json({ id: result.bookingId }, { status: 201 });

@@ -31,3 +31,28 @@ ALTER TABLE "Order" ADD CONSTRAINT "Order_customerId_fkey" FOREIGN KEY ("custome
 ALTER TABLE "Booking" ADD CONSTRAINT "Booking_customerId_fkey" FOREIGN KEY ("customerId") REFERENCES "BusinessCustomer"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 ALTER TABLE "Order" DROP CONSTRAINT IF EXISTS "Order_tableSessionId_fkey";
 ALTER TABLE "Order" ADD CONSTRAINT "Order_tableSessionId_fkey" FOREIGN KEY ("tableSessionId") REFERENCES "TableSession"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+CREATE TABLE "CustomerVerification" (
+    "id" TEXT NOT NULL,
+    "restaurantId" TEXT NOT NULL,
+    "phone" TEXT NOT NULL,
+    "codeHash" TEXT NOT NULL,
+    "codeExpiresAt" TIMESTAMP(3) NOT NULL,
+    "attempts" INTEGER NOT NULL DEFAULT 0,
+    "verifiedCustomerId" TEXT,
+    "verifiedTokenHash" TEXT,
+    "verifiedAt" TIMESTAMP(3),
+    "verificationExpiresAt" TIMESTAMP(3),
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+    CONSTRAINT "CustomerVerification_pkey" PRIMARY KEY ("id")
+);
+
+CREATE INDEX "CustomerVerification_restaurantId_phone_createdAt_idx"
+ON "CustomerVerification"("restaurantId", "phone", "createdAt");
+CREATE INDEX "CustomerVerification_verifiedTokenHash_idx"
+ON "CustomerVerification"("verifiedTokenHash");
+ALTER TABLE "CustomerVerification"
+ADD CONSTRAINT "CustomerVerification_restaurantId_fkey"
+FOREIGN KEY ("restaurantId") REFERENCES "Restaurant"("id")
+ON DELETE CASCADE ON UPDATE CASCADE;
