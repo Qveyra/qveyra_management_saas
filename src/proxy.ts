@@ -48,6 +48,9 @@ export default auth((req) => {
       const res = NextResponse.next();
       res.cookies.delete("authjs.session-token");
       res.cookies.delete("__Secure-authjs.session-token");
+      res.headers.set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+      res.headers.set("Pragma", "no-cache");
+      res.headers.set("Expires", "0");
       return res;
     }
     const role = (req.auth?.user as { role?: string })?.role;
@@ -68,7 +71,12 @@ export default auth((req) => {
     }
   }
 
-  return NextResponse.next();
+  const res = NextResponse.next();
+  if (isAdminRoute || isSuperAdminRoute || isBookingAdminRoute) {
+    res.headers.set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+    res.headers.set("Pragma", "no-cache");
+  }
+  return res;
 });
 
 export const config = {
