@@ -47,6 +47,7 @@ export function buildAdminNav(opts: {
         items: [
           { href: `${base}/services`, label: t(language, "Services", "सेवाहरू"), icon: Package, featureKey: "bookings" },
           { href: `${base}/bookings`, label: t(language, "Bookings & QR", "बुकिङ र QR"), icon: QrCode, featureKey: "bookings" },
+          { href: `${base}/customers`, label: t(language, "Our Customers", "हाम्रा ग्राहकहरू"), icon: Users },
         ],
       },
       {
@@ -66,7 +67,6 @@ export function buildAdminNav(opts: {
   const showTables = ctx ? canUseQrTables(ctx) : true;
   const showMenu = ctx ? canUseMenu(ctx) : true;
   const showBookings = ctx ? canBookings(ctx) : false;
-  const showCustomers = showOrdering || showBookings;
   void canManageMenu; // menu_management is enforced inside menu pages/APIs.
 
   const catalogueLabel =
@@ -87,7 +87,9 @@ export function buildAdminNav(opts: {
     businessItems.push({ href: `${base}/bookings/services`, label: t(language, "Bookable services", "बुक हुने सेवाहरू"), icon: Package, featureKey: "bookings" });
     businessItems.push({ href: `${base}/bookings`, label: t(language, "Bookings & QR", "बुकिङ र QR"), icon: CalendarCheck, featureKey: "bookings" });
   }
-  if (showCustomers) businessItems.push({ href: `${base}/customers`, label: t(language, "Our Customers", "हाम्रा ग्राहकहरू"), icon: Users });
+  // Registered customers and the customer QR are part of every plan: the QR
+  // exposes whichever catalogue/ordering/booking features the business has.
+  businessItems.push({ href: `${base}/customers`, label: t(language, "Our Customers", "हाम्रा ग्राहकहरू"), icon: Users });
 
   const groups: NavGroup[] = [
     {

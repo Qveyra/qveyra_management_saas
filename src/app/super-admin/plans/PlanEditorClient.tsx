@@ -4,7 +4,12 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { useToast } from "@/components/ui/toast";
 import { Save, Loader2, BadgeCheck, Plus, Trash2, X } from "lucide-react";
-import { NEW_PLAN_FEATURE_KEYS } from "@/lib/plan-catalog";
+import {
+  ALL_FEATURE_KEYS,
+  NEW_PLAN_FEATURE_KEYS,
+  serializePlanFeatures,
+  togglePlanFeature,
+} from "@/lib/plan-catalog";
 
 interface PlanRow {
   id: string;
@@ -120,17 +125,9 @@ export default function PlanEditorClient({ plans, features, groups }: Props) {
     setDrafts((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
 
   const toggleFeature = (draft: Draft, key: string) => {
-    const next = new Set(draft.featureKeys);
-    if (next.has(ALL)) {
-      next.clear();
-      features.forEach((f) => f.key !== key && next.add(f.key));
-    } else if (next.has(key)) {
-      next.delete(key);
-      if (next.size === 0) next.add(ALL);
-    } else {
-      next.add(key);
-    }
-    setDraft(draft.id, { featureKeys: next });
+    setDraft(draft.id, {
+      featureKeys: togglePlanFeature(draft.featureKeys, key, ALL_FEATURE_KEYS),
+    });
   };
 
   const toggleAll = (draft: Draft, enabled: boolean) => {
@@ -151,7 +148,7 @@ export default function PlanEditorClient({ plans, features, groups }: Props) {
     }
     setSavingId(draft.id);
     try {
-      const featuresArr = draft.featureKeys.has(ALL) ? [ALL] : [...draft.featureKeys];
+      const featuresArr = serializePlanFeatures(draft.featureKeys);
       const res = await fetch("/api/super-admin/plans", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -161,7 +158,7 @@ export default function PlanEditorClient({ plans, features, groups }: Props) {
           description: draft.description,
           priceMonthly: draft.priceMonthly,
           priceYearly: draft.priceYearly,
-          featureKeys: featuresArr.length === 0 ? ALL : featuresArr,
+          featureKeys: featuresArr,
           limitKeys: draft.limitKeys,
           isVisible: draft.isVisible,
           isActive: draft.isActive,

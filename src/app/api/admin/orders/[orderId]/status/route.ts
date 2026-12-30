@@ -45,6 +45,7 @@ export async function PATCH(
     where: { id: orderId, restaurantId },
     include: {
       orderItems: true,
+      payments: { select: { id: true } },
       tableSession: { include: { table: true } },
     },
   });
@@ -52,20 +53,42 @@ export async function PATCH(
   if (!order) {
     return NextResponse.json({ error: "Order not found" }, { status: 404 });
   }
-
-  const updated = await prisma.order.update({
-    where: { id: orderId },
-    data: { status: parsed.data.status, statusChangedAt: new Date() },
-  });
-
-  // Accepting an order also moves its pending items into the kitchen queue —
-  // acceptance and "start preparing" happen in one step.
-  if (parsed.data.status === "ACCEPTED") {
-    await prisma.orderItem.updateMany({
-      where: { orderId, status: "NEW" },
-      data: { status: "PREPARING" },
-    });
+  if (order.status === "REJECTED" && parsed.data.status !== "REJECTED") {
+    return NextResponse.json({ error: "A rejected order cannot be reopened." }, { status: 409 });
   }
+  if (parsed.data.status === "REJECTED" && order.payments.length > 0) {
+    return NextResponse.json({ error: "This order is already paid and cannot be rejected." }, { status: 409 });
+  }
+
+  const updated = await prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT "id" FROM "Order" WHERE "id" = ${orderId} AND "restaurantId" = ${restaurantId} FOR UPDATE
+    `;
+    if (!locked[0]) return null;
+    const result = await tx.order.update({
+      where: { id: orderId },
+      data: { status: parsed.data.status, statusChangedAt: new Date() },
+    });
+
+    // Accepting an order also moves its pending items into the kitchen queue —
+    // acceptance and "start preparing" happen in one step.
+    if (parsed.data.status === "ACCEPTED") {
+      await tx.orderItem.updateMany({
+        where: { orderId, status: "NEW" },
+        data: { status: "PREPARING" },
+      });
+    }
+    if (parsed.data.status === "REJECTED") {
+      // Keep item-level state consistent with the rejected order so kitchen
+      // queues and reports never show cancelled work as outstanding.
+      await tx.orderItem.updateMany({
+        where: { orderId, status: { not: "CANCELLED" } },
+        data: { status: "CANCELLED" },
+      });
+    }
+    return result;
+  });
+  if (!updated) return NextResponse.json({ error: "Order not found" }, { status: 404 });
 
   if (parsed.data.status === "REJECTED") {
     const tableNumber = order.tableSession?.table?.tableNumber;

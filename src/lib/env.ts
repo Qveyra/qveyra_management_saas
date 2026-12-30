@@ -41,6 +41,13 @@ const envSchema = z.object({
   // process-local counters and must only be used for one application instance.
   REDIS_URL: z.string().url().optional(),
 
+  // Optional OTP delivery provider for registered remote customers.
+  TWILIO_ACCOUNT_SID: z.string().optional(),
+  TWILIO_AUTH_TOKEN: z.string().optional(),
+  TWILIO_FROM_NUMBER: z.string().optional(),
+  /** Country prefix applied to local 10-digit mobile numbers for SMS delivery. */
+  DEFAULT_PHONE_COUNTRY_CODE: z.string().regex(/^\+?\d{1,4}$/).optional(),
+
   // Reverse-proxy trust and logging
   TRUST_PROXY: booleanString.optional(),
   LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).optional(),

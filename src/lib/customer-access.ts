@@ -14,6 +14,7 @@ export interface CustomerTableSession {
   restaurantId: string;
   tableId: string;
   customerName: string | null;
+  customerPhone?: string | null;
 }
 
 export async function findSessionByTableToken(
@@ -44,6 +45,7 @@ export async function findSessionByTableToken(
       restaurantId: true,
       tableId: true,
       customerName: true,
+      customerPhone: true,
     },
   });
 }

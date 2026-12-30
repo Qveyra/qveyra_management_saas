@@ -5,7 +5,7 @@ import { actionLabel } from "@/lib/activity-labels";
 import Link from "next/link";
 import { Building2, Activity as ActivityIcon, Star as StarIcon, AlertTriangle, BadgeCheck } from "lucide-react";
 import { planStyleVariant } from "@/lib/plan-catalog";
-import { ATTENTION_DAYS, daysUntilExpiry, attentionNeededWhere, expiringSoonWhere, expiredRestaurantsWhere } from "@/lib/super-admin-filters";
+import { ATTENTION_DAYS, daysUntilExpiry, expiringSoonWhere, expiredRestaurantsWhere } from "@/lib/super-admin-filters";
 
 export const metadata = { title: "Overview – Super Admin" };
 export const dynamic = "force-dynamic";
@@ -28,24 +28,34 @@ async function getOverview() {
   const totalExpiringCount = await prisma.restaurant.count({ where: expiringSoonWhere(now) });
   // Total count of expired/inactive businesses
   const totalExpiredCount = await prisma.restaurant.count({ where: expiredRestaurantsWhere() });
-  // Fetch all attention-needed restaurants once, then split by status
-  const allAttention = totalExpiredCount > 0 || totalExpiringCount > 0
-    ? await prisma.restaurant.findMany({
-        where: attentionNeededWhere(now),
-        select: { id: true, name: true, subscriptionExpiresAt: true, subscriptionStatus: true, isActive: true, neverExpires: true },
-        orderBy: {
-          subscriptionExpiresAt: "asc",
-        },
-        take: ATTENTION_LIMIT * 2, // fetch enough to split into both groups
-      })
-    : [];
-
-  // Split into expired (isActive=false or subscriptionStatus !== "ACTIVE" or neverExpires=false + expired) and expiring Soon
-  const expired = allAttention.filter((r) => !r.isActive || r.subscriptionStatus !== "ACTIVE" || (r.neverExpires === false && r.subscriptionExpiresAt && new Date(r.subscriptionExpiresAt).getTime() < now.getTime())).slice(0, ATTENTION_LIMIT);
-  const expiringSoon = allAttention
-    .filter((r) => r.isActive && r.subscriptionStatus === "ACTIVE" && (!r.neverExpires || (!r.neverExpires && r.subscriptionExpiresAt && new Date(r.subscriptionExpiresAt).getTime() >= now.getTime())))
-    .sort((a, b) => (a.subscriptionExpiresAt ? new Date(a.subscriptionExpiresAt).getTime() : Infinity) - (b.subscriptionExpiresAt ? new Date(b.subscriptionExpiresAt).getTime() : Infinity))
-    .slice(0, ATTENTION_LIMIT);
+  // Query the two attention groups independently. A shared, capped query can
+  // be filled entirely by expired businesses, hiding the ones expiring soon.
+  const attentionSelect = {
+    id: true,
+    name: true,
+    subscriptionExpiresAt: true,
+    subscriptionStatus: true,
+    isActive: true,
+    neverExpires: true,
+  } as const;
+  const [expired, expiringSoon] = await Promise.all([
+    totalExpiredCount > 0
+      ? prisma.restaurant.findMany({
+          where: expiredRestaurantsWhere(now),
+          select: attentionSelect,
+          orderBy: [{ subscriptionExpiresAt: "asc" }, { createdAt: "asc" }],
+          take: ATTENTION_LIMIT,
+        })
+      : Promise.resolve([]),
+    totalExpiringCount > 0
+      ? prisma.restaurant.findMany({
+          where: expiringSoonWhere(now),
+          select: attentionSelect,
+          orderBy: { subscriptionExpiresAt: "asc" },
+          take: ATTENTION_LIMIT,
+        })
+      : Promise.resolve([]),
+  ]);
 
   const starList = starCount > 0
     ? await prisma.restaurant.findMany({

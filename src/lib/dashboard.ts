@@ -90,7 +90,11 @@ export async function getDashboardOverview(
     await Promise.all([
       // Only requests that still belong to an open table need a reply.
       prisma.order.count({
-        where: { restaurantId, status: "PENDING", tableSession: { status: "ACTIVE" } },
+        where: {
+          restaurantId,
+          status: "PENDING",
+          OR: [{ tableSession: { status: "ACTIVE" } }, { tableSessionId: null, source: "REMOTE_CUSTOMER" }],
+        },
       }),
       prisma.booking.count({ where: { restaurantId, status: "PENDING" } }),
       prisma.booking.groupBy({
@@ -100,7 +104,11 @@ export async function getDashboardOverview(
         orderBy: { bookingDate: "asc" },
       }),
       prisma.order.findMany({
-        where: { restaurantId, status: "PENDING", tableSession: { status: "ACTIVE" } },
+        where: {
+          restaurantId,
+          status: "PENDING",
+          OR: [{ tableSession: { status: "ACTIVE" } }, { tableSessionId: null, source: "REMOTE_CUSTOMER" }],
+        },
         orderBy: { createdAt: "desc" },
         take: 4,
         select: {
@@ -109,6 +117,7 @@ export async function getDashboardOverview(
           createdAt: true,
           tableNumber: true,
           orderItems: { select: { menuItemName: true, quantity: true }, take: 4 },
+          customer: { select: { name: true, phone: true } },
           tableSession: {
             select: { id: true, table: { select: { tableNumber: true } } },
           },
@@ -154,7 +163,7 @@ export async function getDashboardOverview(
           order: {
             restaurantId,
             status: { in: ["ACCEPTED", "PREPARING", "READY"] },
-            tableSession: { status: "ACTIVE" },
+            OR: [{ tableSession: { status: "ACTIVE" } }, { tableSessionId: null, source: "REMOTE_CUSTOMER" }],
           },
         },
       }),
@@ -164,7 +173,7 @@ export async function getDashboardOverview(
           order: {
             restaurantId,
             status: { in: ["ACCEPTED", "PREPARING", "READY"] },
-            tableSession: { status: "ACTIVE" },
+            OR: [{ tableSession: { status: "ACTIVE" } }, { tableSessionId: null, source: "REMOTE_CUSTOMER" }],
           },
         },
         orderBy: { createdAt: "asc" },
@@ -180,6 +189,7 @@ export async function getDashboardOverview(
               orderNumber: true,
               createdAt: true,
               tableNumber: true,
+              customer: { select: { name: true } },
               tableSession: {
                 select: { id: true, table: { select: { tableNumber: true } } },
               },
@@ -237,7 +247,14 @@ export async function getDashboardOverview(
         where: { restaurantId, paidAt: { gte: today } },
         orderBy: { paidAt: "desc" },
         take: 3,
-        select: { id: true, amount: true, paidAt: true, type: true, note: true },
+        select: {
+          id: true,
+          amount: true,
+          paidAt: true,
+          type: true,
+          note: true,
+          order: { select: { source: true } },
+        },
       }),
     ]);
 
@@ -251,9 +268,10 @@ export async function getDashboardOverview(
 
   const orderDetails: AttentionDetail[] = pendingOrderRows.map((order) => {
     const tableNumber = order.tableNumber ?? order.tableSession?.table.tableNumber;
+    const who = order.customer ? ` · ${order.customer.name}` : "";
     return {
       id: `order-${order.id}`,
-      primary: tableNumber == null ? `#${order.orderNumber} · Remote order` : `#${order.orderNumber} · Table ${tableNumber}`,
+      primary: tableNumber == null ? `#${order.orderNumber} · Customer QR${who}` : `#${order.orderNumber} · Table ${tableNumber}${who}`,
       secondary: `${timeLabel(order.createdAt)} · ${itemSummary(order.orderItems)}`,
     };
   });
@@ -275,18 +293,21 @@ export async function getDashboardOverview(
   const kitchenGroups = new Map<string, {
     sessionId: string;
     tableNumber: number;
+    customerName: string | null;
     orderNumbers: Set<number>;
     items: Map<string, number>;
     since: Date;
   }>();
   for (const row of kitchenRows) {
     const session = row.order.tableSession;
-    if (!session) continue;
-    const sessionId = session.id;
-    const tableNumber = row.order.tableNumber ?? session.table.tableNumber;
-    const group = kitchenGroups.get(sessionId) ?? {
-      sessionId,
+    // Table orders group by session; remote customer-QR orders have no session
+    // and group by their own order id.
+    const groupKey = session?.id ?? `remote:${row.order.id}`;
+    const tableNumber = row.order.tableNumber ?? session?.table.tableNumber ?? 0;
+    const group = kitchenGroups.get(groupKey) ?? {
+      sessionId: groupKey,
       tableNumber,
+      customerName: row.order.customer?.name ?? null,
       orderNumbers: new Set<number>(),
       items: new Map<string, number>(),
       since: row.order.createdAt,
@@ -294,14 +315,14 @@ export async function getDashboardOverview(
     group.orderNumbers.add(row.order.orderNumber);
     group.items.set(row.menuItemName, (group.items.get(row.menuItemName) ?? 0) + row.quantity);
     if (row.order.createdAt < group.since) group.since = row.order.createdAt;
-    kitchenGroups.set(sessionId, group);
+    kitchenGroups.set(groupKey, group);
   }
   const kitchenDetails: AttentionDetail[] = Array.from(kitchenGroups.values())
     .sort((a, b) => a.since.getTime() - b.since.getTime())
     .slice(0, 4)
     .map((group) => ({
       id: `kitchen-${group.sessionId}`,
-      primary: `Table ${group.tableNumber} · ${Array.from(group.orderNumbers, (n) => `#${n}`).join(", ")}`,
+      primary: `${group.tableNumber > 0 ? `Table ${group.tableNumber}` : `Customer QR${group.customerName ? ` · ${group.customerName}` : ""}`} · ${Array.from(group.orderNumbers, (n) => `#${n}`).join(", ")}`,
       secondary: `${timeLabel(group.since)} · ${itemSummary(Array.from(group.items, ([name, quantity]) => ({ menuItemName: name, quantity })))}`,
     }));
 
@@ -319,7 +340,11 @@ export async function getDashboardOverview(
       labelNep: "स्वीकार गर्नुपर्ने नयाँ अर्डर",
       hintEn: orderDetails[0] ? `Newest ${orderDetails[0].secondary.split(" · ")[0]}` : "Customers are waiting for a reply",
       hintNep: orderDetails[0] ? `नयाँ ${orderDetails[0].secondary.split(" · ")[0]}` : "ग्राहकहरू जवाफ पर्खिरहेका छन्",
-      href: pendingOrderRows[0]?.tableSession ? `/admin/orders?session=${pendingOrderRows[0].tableSession.id}` : "/admin/orders",
+      href: pendingOrderRows[0]?.tableSession
+        ? `/admin/orders?session=${pendingOrderRows[0].tableSession.id}`
+        : pendingOrderRows[0]
+          ? `/admin/orders?orderId=${pendingOrderRows[0].id}`
+          : "/admin/orders",
       tone: "violet",
       details: orderDetails,
     },
@@ -411,8 +436,16 @@ export async function getDashboardOverview(
         relativeNep: relative.nep,
         titleEn: `Payment received · ${formatCurrency(Number(payment.amount), options.currency)}`,
         titleNep: `भुक्तानी प्राप्त · ${formatCurrency(Number(payment.amount), options.currency)}`,
-        detailEn: payment.type === "BOOKING" ? "Completed booking" : "Table checkout",
-        detailNep: payment.type === "BOOKING" ? "सम्पन्न बुकिङ" : "टेबल चेकआउट",
+        detailEn: payment.type === "BOOKING"
+          ? "Completed booking"
+          : payment.order?.source === "REMOTE_CUSTOMER"
+            ? "Customer QR order"
+            : "Table checkout",
+        detailNep: payment.type === "BOOKING"
+          ? "सम्पन्न बुकिङ"
+          : payment.order?.source === "REMOTE_CUSTOMER"
+            ? "ग्राहक QR अर्डर"
+            : "टेबल चेकआउट",
         tone: "green" as const,
         href: "/admin/revenue",
       };
@@ -480,7 +513,12 @@ export async function getDashboardTopPerformers(restaurantId: string, from: stri
   const [products, services] = await Promise.all([
     modules.orders ? prisma.orderItem.groupBy({
       by: ["menuItemName"],
-      where: { status: "SERVED", order: { restaurantId, status: "COMPLETED", createdAt: { gte: start, lt: endExclusive } } },
+      // Order-level status reflects intake (ACCEPTED) while completion lives on
+      // the items, so report served items on any non-rejected order.
+      where: {
+        status: "SERVED",
+        order: { restaurantId, status: { not: "REJECTED" }, createdAt: { gte: start, lt: endExclusive } },
+      },
       _sum: { quantity: true, subtotal: true },
       orderBy: { _sum: { quantity: "desc" } },
       take: 5,

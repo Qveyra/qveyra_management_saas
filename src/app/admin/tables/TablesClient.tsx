@@ -25,7 +25,7 @@ interface Table {
   qrToken: string;
   isActive: boolean;
   _count: { tableSessions: number };
-  tableSessions: { id: string; customerName: string | null; applyTax: boolean; applyServiceCharge: boolean }[];
+  tableSessions: { id: string; customerName: string | null; customerPhone?: string | null; applyTax: boolean; applyServiceCharge: boolean }[];
 }
 
 interface Props {
@@ -374,6 +374,12 @@ export default function TablesClient({ tables, restaurantSlug, restaurantName, l
                   </p>
 
                   {/* Actions */}
+                  {activeSession && (activeSession.customerName || activeSession.customerPhone) && (
+                    <p className="text-xs text-primary-text bg-muted/50 rounded-lg px-2.5 py-1.5 truncate">
+                      {activeSession.customerName || t(lang, "Guest", "पाहुना")}
+                      {activeSession.customerPhone && ` · ${activeSession.customerPhone}`}
+                    </p>
+                  )}
                   {activeSession && <div className="text-xs rounded-lg bg-muted/40 p-2 space-y-1"><p className="font-medium">{t(lang, "Final bill charges", "अन्तिम बिल शुल्कहरू")}</p><label className="flex gap-2"><input type="checkbox" checked={activeSession.applyTax} onChange={(e) => toggleCharge(table.id, "applyTax", e.target.checked)} /> {t(lang, "VAT / tax", "भ्याट / कर")}</label><label className="flex gap-2"><input type="checkbox" checked={activeSession.applyServiceCharge} onChange={(e) => toggleCharge(table.id, "applyServiceCharge", e.target.checked)} /> {t(lang, "Service charge", "सेवा शुल्क")}</label></div>}
                   <div className="grid grid-cols-2 gap-2">
                     <Button

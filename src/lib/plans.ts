@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { ALL_FEATURE_KEYS, ALL_FEATURES_MARKER, NEW_PLAN_FEATURE_KEYS } from "@/lib/plan-catalog";
+import { cache } from "react";
 
 // ─── Effective Access ─────────────────────────────────────────────────────────
 // The single source of truth for what a restaurant can do:
@@ -99,8 +100,13 @@ export function serializeOverrides(obj: Record<string, unknown>): string {
  * Plans are Super Admin-created; if the assigned plan is missing or inactive,
  * we fall back to a safe view-only baseline rather than guessing a preset.
  */
-export async function getEffectiveAccess(restaurant: RestaurantAccessInput): Promise<EffectiveAccess> {
-  const planId = restaurant.plan?.trim() ?? "";
+async function resolveEffectiveAccess(
+  planIdRaw: string,
+  featureOverridesJson: string | null | undefined,
+  limitOverridesJson: string | null | undefined,
+  starNumber: number | null | undefined
+): Promise<EffectiveAccess> {
+  const planId = planIdRaw.trim();
 
   let featureKeys: string[] | null = null;
   let limits: Record<string, number> | null = null;
@@ -133,12 +139,12 @@ export async function getEffectiveAccess(restaurant: RestaurantAccessInput): Pro
   const features: Record<string, boolean> = {};
   for (const key of ALL_FEATURE_KEYS) features[key] = base.has(key);
 
-  const featureOverrides = parseObjectOverrides(restaurant.featureOverrides);
+  const featureOverrides = parseObjectOverrides(featureOverridesJson);
   for (const [key, value] of Object.entries(featureOverrides)) {
     if (ALL_FEATURE_KEYS.includes(key) && typeof value === "boolean") features[key] = value;
   }
 
-  const limitOverrides = parseObjectOverrides(restaurant.limitOverrides);
+  const limitOverrides = parseObjectOverrides(limitOverridesJson);
   const effectiveLimits: Record<string, number> = { ...(limits ?? {}) };
   for (const [key, value] of Object.entries(limitOverrides)) {
     if (typeof value === "number" && Number.isFinite(value)) effectiveLimits[key] = value;
@@ -146,20 +152,38 @@ export async function getEffectiveAccess(restaurant: RestaurantAccessInput): Pro
 
   return {
     plan: resolvedPlanId,
-    isStar: restaurant.starNumber != null,
-    starNumber: restaurant.starNumber ?? null,
+    isStar: starNumber != null,
+    starNumber: starNumber ?? null,
     features,
     limits: effectiveLimits,
   };
+}
+
+// React's request-scoped cache: the admin layout, page guard and page all
+// resolve the same plan within one request, so avoid repeating the plan query.
+const cachedEffectiveAccess = cache(resolveEffectiveAccess);
+
+export async function getEffectiveAccess(restaurant: RestaurantAccessInput): Promise<EffectiveAccess> {
+  return cachedEffectiveAccess(
+    restaurant.plan ?? "",
+    restaurant.featureOverrides,
+    restaurant.limitOverrides,
+    restaurant.starNumber
+  );
 }
 
 export function hasFeature(access: EffectiveAccess, feature: string): boolean {
   return access.features[feature] === true;
 }
 
+/**
+ * Customer-facing ordering is enabled whenever the admin sees "Ordering" as
+ * enabled in Settings, for every account type. Names can repeat; the customer's
+ * registered phone number is the unique identity per business.
+ */
 export function canOrder(access: EffectiveAccess, accountType?: string | null): boolean {
   void accountType;
-  return hasFeature(access, "ordering");
+  return hasFeature(access, "ordering") || hasFeature(access, "table_ordering") || hasFeature(access, "order_management");
 }
 
 export function canBook(access: EffectiveAccess, bookingsEnabled: boolean): boolean {
@@ -286,6 +310,11 @@ export async function loadOperationalRestaurant(id: string) {
     neverExpires: restaurant.neverExpires,
     autoOff: restaurant.autoOff,
   };
-  await enforceSubscriptionState(op);
+  const state = await enforceSubscriptionState(op);
+  // Reflect lazy auto-off in the returned object so callers checking
+  // `restaurant.isActive` on this very request see the up-to-date state.
+  if (state === "auto_off") {
+    return { ...restaurant, isActive: false, subscriptionStatus: "EXPIRED" };
+  }
   return restaurant;
 }

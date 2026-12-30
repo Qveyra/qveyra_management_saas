@@ -5,11 +5,12 @@ import { updateBookingStatus } from "@/lib/db";
 import { enforceAdminApiFeature } from "@/lib/admin-api-guard";
 
 const statusSchema = z.object({
-  status: z.enum(["ACCEPTED", "REJECTED", "CANCELLED", "COMPLETED"]),
+  status: z.enum(["ACCEPTED", "CHECKED_IN", "IN_PROGRESS", "EARLY_CHECKOUT", "NO_SHOW", "REJECTED", "CANCELLED", "COMPLETED"]),
   // Optional early-finish billing choice when completing a booking.
   chargeMode: z.enum(["FULL", "EARLY_DISCOUNT"]).optional(),
   usedMinutes: z.number().int().min(0).max(1440).optional(),
   earlyCheckout: z.boolean().optional(),
+  cancellationReason: z.string().trim().max(500).optional(),
 }).superRefine((value, ctx) => {
   if (value.chargeMode === "EARLY_DISCOUNT" && value.usedMinutes === undefined) {
     ctx.addIssue({
@@ -29,6 +30,7 @@ export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const session = await auth();
   const restaurantId = await getRestaurantId();
   if (!restaurantId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   const featureDenied = await enforceAdminApiFeature(restaurantId, "/api/admin/bookings/[id]/status");
@@ -43,6 +45,8 @@ export async function PATCH(
     chargeMode: parsed.data.chargeMode,
     usedMinutes: parsed.data.usedMinutes,
     earlyCheckout: parsed.data.earlyCheckout,
+    actorId: (session?.user as { id?: string } | undefined)?.id,
+    cancellationReason: parsed.data.cancellationReason,
   });
   if (!result.ok) return NextResponse.json({ error: result.error }, { status: 400 });
   return NextResponse.json({ success: true, quote: result.quote ?? null });

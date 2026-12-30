@@ -56,6 +56,9 @@ export function nextActionLabel(status: string, lang?: string | null): string {
 export interface OrderNotificationParams {
   orderNumber: number;
   tableNumber?: number | null;
+  /** Registered customer identity used for remote/customer-QR orders. */
+  customerName?: string | null;
+  customerPhone?: string | null;
   itemSummary: string;
 }
 
@@ -65,22 +68,33 @@ export function newOrderTitle(lang?: string | null, orderNumber = 0): string {
 
 export function newOrderMessage(lang?: string | null, p?: OrderNotificationParams): string {
   const body = p?.itemSummary ?? "";
-  const prefix = p?.tableNumber
-    ? t(lang, `Table ${p.tableNumber} — `, `टेबल ${p.tableNumber} — `)
+  const tableLabel = p?.tableNumber
+    ? t(lang, `Table ${p.tableNumber}`, `टेबल ${p.tableNumber}`)
     : "";
-  return `${prefix}${body}`;
+  const customerLabel = p?.customerName?.trim()
+    ? `${p.customerName.trim()}${p.customerPhone?.trim() ? ` (${p.customerPhone.trim()})` : ""}`
+    : "";
+  const prefix = [tableLabel, customerLabel].filter(Boolean).join(" · ");
+  return prefix ? `${prefix} — ${body}` : body;
 }
 
 export function newTableSessionTitle(lang?: string | null): string {
   return t(lang, "Guest arrived — service needed", "पाहुना आइपुगे — सेवा चाहिन्छ");
 }
 
-export function newTableSessionMessage(lang?: string | null, customerName?: string | null, tableNumber?: number | null): string {
+export function newTableSessionMessage(
+  lang?: string | null,
+  customerName?: string | null,
+  tableNumber?: number | null,
+  customerPhone?: string | null
+): string {
+  const contact = customerPhone?.trim() ? ` (${customerPhone.trim()})` : "";
   const who = customerName?.trim()
-    ? `${customerName.trim()} ${t(lang, "is", "छन्")}`
+    ? `${customerName.trim()}${contact} ${t(lang, "is", "छन्")}`
     : t(lang, "A guest is", "एक पाहुना");
   if (isNepali(lang)) {
-    return `टेबल ${tableNumber ?? ""} मा ${customerName?.trim() ?? "पाहुना"} पर्खिरहेका छन्। कृपया स्वागत गर्नुहोस्।`;
+    const label = `${customerName?.trim() ?? "पाहुना"}${contact}`;
+    return `टेबल ${tableNumber ?? ""} मा ${label} पर्खिरहेका छन्। कृपया स्वागत गर्नुहोस्।`;
   }
   return `${who} waiting at Table ${tableNumber ?? "?"}. Please greet them.`;
 }
@@ -89,11 +103,18 @@ export function assistanceTitle(lang?: string | null): string {
   return t(lang, "Assistance requested", "सहायता अनुरोध");
 }
 
-export function assistanceMessage(lang?: string | null, customerName?: string | null, tableNumber?: number | null): string {
+export function assistanceMessage(
+  lang?: string | null,
+  customerName?: string | null,
+  tableNumber?: number | null,
+  customerPhone?: string | null
+): string {
+  const contact = customerPhone?.trim() ? ` (${customerPhone.trim()})` : "";
+  const who = `${customerName?.trim() || "Guest"}${contact}`;
   if (isNepali(lang)) {
-    return `टेबल ${tableNumber ?? ""} का ${customerName?.trim() ?? "पाहुनाले"} सहायता मागिरहेका छन्।`;
+    return `टेबल ${tableNumber ?? ""} का ${who}ले सहायता मागिरहेका छन्।`;
   }
-  return `${customerName || "Guest"} needs help at Table ${tableNumber ?? "?"}.`;
+  return `${who} needs help at Table ${tableNumber ?? "?"}.`;
 }
 
 export function orderRejectedTitle(lang?: string | null, orderNumber = 0): string {

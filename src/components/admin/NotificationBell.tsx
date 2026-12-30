@@ -18,7 +18,10 @@ interface Notification {
   createdAt: string;
 }
 
-const POLL_INTERVAL = 3000;
+// A 3-second full-notification poll on every admin tab kept the DB busy and
+// made menu/order screens feel sluggish. 12s + visibility gating keeps alerts
+// timely without saturating the server.
+const POLL_INTERVAL = 12000;
 const ATTENTION_TYPES = new Set(["NEW_TABLE_SESSION", "ASSISTANCE_REQUEST", "NEW_ORDER", "NEW_BOOKING"]);
 
 function playAttentionSound() {
@@ -112,10 +115,13 @@ export default function NotificationBell({ initialUnreadCount = 0, language = "E
   const [attentionNotification, setAttentionNotification] = React.useState<Notification | null>(null);
   const alertedIds = React.useRef(new Set<string>());
   const isFirstFetch = React.useRef(true);
+  const inFlight = React.useRef(false);
 
   const fetchNotifications = React.useCallback(async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     try {
-      const res = await fetch("/api/admin/notifications?limit=15");
+      const res = await fetch("/api/admin/notifications?limit=15", { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       setNotifications(data.notifications);
@@ -132,19 +138,25 @@ export default function NotificationBell({ initialUnreadCount = 0, language = "E
     } catch {
       // ignore transient errors
     } finally {
+      inFlight.current = false;
       setLoading(false);
     }
   }, []);
 
   React.useEffect(() => {
     const run = () => {
-      void fetchNotifications();
+      if (document.visibilityState === "visible") void fetchNotifications();
     };
     const firstRun = setTimeout(run, 0);
     const interval = setInterval(run, POLL_INTERVAL);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void fetchNotifications();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       clearTimeout(firstRun);
       clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [fetchNotifications]);
 
@@ -186,10 +198,11 @@ export default function NotificationBell({ initialUnreadCount = 0, language = "E
       ? new URLSearchParams(notification.link.split("?")[1] || "").get("orderId")
       : null;
     if (orderId) {
-      await fetch(`/api/admin/orders/${orderId}/status`, {
+      const isRemoteOrder = !new URLSearchParams(notification.link?.split("?")[1] || "").has("sessionId");
+      await fetch(isRemoteOrder ? `/api/admin/orders/${orderId}/remote` : `/api/admin/orders/${orderId}/status`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: "ACCEPTED" }),
+        body: JSON.stringify(isRemoteOrder ? { action: "ACCEPT" } : { status: "ACCEPTED" }),
       }).catch(() => {});
     }
 
@@ -212,10 +225,11 @@ export default function NotificationBell({ initialUnreadCount = 0, language = "E
       ? new URLSearchParams(notification.link.split("?")[1] || "").get("orderId")
       : null;
     if (orderId) {
-      await fetch(`/api/admin/orders/${orderId}/status`, {
+      const isRemoteOrder = !new URLSearchParams(notification.link?.split("?")[1] || "").has("sessionId");
+      await fetch(isRemoteOrder ? `/api/admin/orders/${orderId}/remote` : `/api/admin/orders/${orderId}/status`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: "REJECTED" }),
+        body: JSON.stringify(isRemoteOrder ? { action: "REJECT" } : { status: "REJECTED" }),
       }).catch(() => {});
     }
 

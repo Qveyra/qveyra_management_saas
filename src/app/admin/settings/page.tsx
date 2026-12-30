@@ -2,6 +2,7 @@ import { requireRestaurantAdmin } from "@/lib/auth-guard";
 import { prisma } from "@/lib/prisma";
 import { t } from "@/lib/i18n";
 import { canBookings, canManageOrders, canTakeOrders, canUseMenu, canUseQrTables, getAdminAccessContext } from "@/lib/admin-access";
+import { canOrder } from "@/lib/plans";
 import SettingsClient from "./SettingsClient";
 
 export const metadata = { title: "Settings – Qveyra Admin" };
@@ -37,6 +38,9 @@ export default async function SettingsPage() {
           canUseQrTables: canUseQrTables(access),
           canUseCatalogue: canUseMenu(access),
           canTakeOrders: canTakeOrders(access),
+          customerOrderingEnabled: canOrder(access.access, restaurant.accountType),
+          customerBookingEnabled: canBookings(access),
+          canRegisterCustomers: canTakeOrders(access) || canBookings(access),
         }}
       />
     </div>

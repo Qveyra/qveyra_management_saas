@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import ServiceThumb from "@/components/admin/ServiceThumb";
+import PriceEditor from "@/components/admin/PriceEditor";
 import { DragGhost, usePointerReorder, type PointerDragState, type PointerOverState } from "@/hooks/use-pointer-reorder";
 import { reorderList } from "@/lib/reorder";
 import {
@@ -53,6 +54,7 @@ interface BookableService {
   id: string;
   name: string;
   type: "ROOM" | "POOL" | "TABLE_GAME" | "ADVENTURE" | "OTHER";
+  bookingModel?: "EXCLUSIVE_RESOURCE" | "SHARED_CAPACITY" | "APPOINTMENT" | "TICKET_SEAT" | "MULTI_DAY" | "SCHEDULED_SESSION";
   description: string | null;
   price: string;
   imageUrl: string | null;
@@ -105,6 +107,12 @@ export default function BookingServicesClient({
   const [saving, setSaving] = React.useState(false);
   const [deletingId, setDeletingId] = React.useState<string | null>(null);
   const [imageUrl, setImageUrl] = React.useState("");
+  // Keyed busy flags let several rows be toggled/price-saved independently
+  // instead of blocking the whole list while one request is in flight.
+  const [savingPrices, setSavingPrices] = React.useState<Record<string, boolean>>({});
+  const [togglingIds, setTogglingIds] = React.useState<Record<string, boolean>>({});
+  const busyKeysRef = React.useRef<Set<string>>(new Set());
+  const [availabilitySearch, setAvailabilitySearch] = React.useState("");
   const [uploading, setUploading] = React.useState(false);
   const [defaultType, setDefaultType] = React.useState("OTHER");
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -120,6 +128,17 @@ export default function BookingServicesClient({
     }
     return groups;
   }, [services]);
+
+  const availabilityGroups = React.useMemo(() => {
+    const q = availabilitySearch.trim().toLowerCase();
+    if (!q) return grouped;
+    return grouped
+      .map((group) => ({
+        ...group,
+        items: group.items.filter((s) => s.name.toLowerCase().includes(q)),
+      }))
+      .filter((group) => group.items.length > 0);
+  }, [grouped, availabilitySearch]);
 
   const toggleGroup = (type: string) =>
     setExpanded((prev) => ({ ...prev, [type]: !prev[type] }));
@@ -166,6 +185,7 @@ export default function BookingServicesClient({
     const payload = {
       name: String(body.name).trim(),
       type: String(body.type),
+      bookingModel: String(body.bookingModel || "SHARED_CAPACITY"),
       description: body.description ? String(body.description).trim() : null,
       price: Number(body.price),
       imageUrl: imageUrl.trim() || null,
@@ -279,24 +299,75 @@ export default function BookingServicesClient({
   };
 
   const toggleActive = async (s: BookableService) => {
+    const key = `toggle:${s.id}`;
+    if (busyKeysRef.current.has(key)) return;
+    busyKeysRef.current.add(key);
     const next = !s.isActive;
+    setTogglingIds((prev) => ({ ...prev, [s.id]: true }));
     setServices((prev) => prev.map((item) => (item.id === s.id ? { ...item, isActive: next } : item)));
-    const res = await fetch(`/api/admin/booking-services/${s.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isActive: next }),
-    });
-    if (res.ok) {
+    try {
+      const res = await fetch(`/api/admin/booking-services/${s.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isActive: next }),
+      });
+      if (!res.ok) throw new Error();
       toast({
         title: next
           ? t(language, "Service visible to customers", "सेवा ग्राहकलाई देखिन्छ")
           : t(language, "Service hidden from customers", "सेवा ग्राहकबाट लुकाइयो"),
         variant: "success",
       });
-      router.refresh();
-    } else {
+    } catch {
       setServices((prev) => prev.map((item) => (item.id === s.id ? { ...item, isActive: s.isActive } : item)));
       toast({ title: t(language, "Could not update service", "सेवा अद्यावधिक गर्न सकिएन"), variant: "destructive" });
+    } finally {
+      busyKeysRef.current.delete(key);
+      setTogglingIds((prev) => {
+        const next = { ...prev };
+        delete next[s.id];
+        return next;
+      });
+    }
+  };
+
+  const updatePrice = async (s: BookableService, rawPrice: string) => {
+    const key = `price:${s.id}`;
+    if (busyKeysRef.current.has(key)) return;
+    const raw = rawPrice.trim();
+    const price = raw ? Number(raw) : Number.NaN;
+    if (!raw || !Number.isFinite(price) || price < 0) {
+      toast({ title: t(language, "Enter a valid price", "मान्य मूल्य हाल्नुहोस्"), variant: "destructive" });
+      return;
+    }
+    busyKeysRef.current.add(key);
+    setSavingPrices((prev) => ({ ...prev, [s.id]: true }));
+    const previous = s.price;
+    setServices((prev) => prev.map((item) => item.id === s.id ? { ...item, price: price.toFixed(2) } : item));
+    try {
+      const res = await fetch(`/api/admin/booking-services/${s.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ price }),
+      });
+      if (!res.ok) {
+        const error = await res.json().catch(() => ({}));
+        throw new Error(typeof error.error === "string" ? error.error : "Could not update price");
+      }
+      const updated = await res.json();
+      const nextPrice = String(updated.price ?? price);
+      setServices((prev) => prev.map((item) => item.id === s.id ? { ...item, price: nextPrice } : item));
+      toast({ title: t(language, "Price updated", "मूल्य अद्यावधिक भयो"), variant: "success" });
+    } catch (error) {
+      setServices((prev) => prev.map((item) => item.id === s.id ? { ...item, price: previous } : item));
+      toast({ title: error instanceof Error ? error.message : t(language, "Could not update price", "मूल्य अद्यावधिक गर्न सकिएन"), variant: "destructive" });
+    } finally {
+      busyKeysRef.current.delete(key);
+      setSavingPrices((prev) => {
+        const next = { ...prev };
+        delete next[s.id];
+        return next;
+      });
     }
   };
 
@@ -458,6 +529,17 @@ export default function BookingServicesClient({
                   {SERVICE_TYPES.map((type) => (
                     <option key={type} value={type}>{typeLabel(type, language)}</option>
                   ))}
+                </select>
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-muted-foreground">{t(language, "Booking model *", "बुकिङ मोडेल *")}</label>
+                <select name="bookingModel" defaultValue="SHARED_CAPACITY" className="w-full h-10 rounded-lg border border-border bg-card px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring">
+                  <option value="EXCLUSIVE_RESOURCE">{t(language, "Exclusive resource", "विशिष्ट संसाधन")}</option>
+                  <option value="SHARED_CAPACITY">{t(language, "Shared capacity", "साझा क्षमता")}</option>
+                  <option value="APPOINTMENT">{t(language, "Individual appointment", "व्यक्तिगत अपोइन्टमेन्ट")}</option>
+                  <option value="TICKET_SEAT">{t(language, "Ticket / seat", "टिकट / सिट")}</option>
+                  <option value="MULTI_DAY">{t(language, "Multi-day reservation", "बहु-दिन आरक्षण")}</option>
+                  <option value="SCHEDULED_SESSION">{t(language, "Scheduled session / course", "तालिकाबद्ध सत्र / पाठ्यक्रम")}</option>
                 </select>
               </div>
               <div className="space-y-1.5">
@@ -624,9 +706,30 @@ export default function BookingServicesClient({
         </Card>
       ) : view === "availability" ? (
         <div className="space-y-4">
-          {grouped.map(({ type, items }) => (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">
+              {t(language, "Toggle visibility or update prices instantly.", "दृश्यता टग गर्नुहोस् वा मूल्य तुरुन्त अद्यावधिक गर्नुहोस्।")}
+            </p>
+            <Input
+              type="search"
+              value={availabilitySearch}
+              onChange={(event) => setAvailabilitySearch(event.target.value)}
+              placeholder={t(language, "Search services…", "सेवा खोज्नुहोस्…")}
+              aria-label={t(language, "Search services", "सेवा खोज्नुहोस्")}
+              className="h-9 w-full sm:w-56"
+            />
+          </div>
+          {availabilityGroups.length === 0 ? (
+            <Card className="border-dashed">
+              <CardContent className="py-10 text-center text-sm text-muted-foreground">
+                {availabilitySearch.trim()
+                  ? t(language, "No services match your search.", "खोजसँग मिल्ने सेवा भेटिएन।")
+                  : t(language, "No services yet.", "अहिलेसम्म कुनै सेवा छैन।")}
+              </CardContent>
+            </Card>
+          ) : availabilityGroups.map(({ type, items }) => (
             <Card key={type} className="overflow-hidden">
-              <CardHeader className="py-3 px-5 bg-muted/40">
+              <CardHeader className="py-3 px-4 sm:px-5 bg-muted/40">
                 <CardTitle className="text-sm font-semibold text-foreground">
                   {typeLabel(type, language)}
                   <span className="ml-2 text-xs font-normal text-muted-foreground">
@@ -636,17 +739,36 @@ export default function BookingServicesClient({
               </CardHeader>
               <CardContent className="p-0 divide-y">
                 {items.map((s) => (
-                  <div key={s.id} className="flex items-center gap-3 px-5 py-3">
-                    <p className="flex-1 min-w-0">
-                      <span className="text-sm font-medium text-foreground">{s.name}</span>
-                      <span className="ml-2 text-xs text-muted-foreground">{formatCurrency(Number(s.price), currency)}</span>
-                      {!s.isBookable && <Badge className="ml-2" variant="secondary">{t(language, "Info only", "जानकारी")}</Badge>}
-                    </p>
-                    <Switch
-                      checked={s.isActive}
-                      onCheckedChange={() => toggleActive(s)}
-                      aria-label={`Toggle ${s.name}`}
-                    />
+                  <div key={s.id} className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3 px-4 sm:px-5 py-3">
+                    <div className="flex flex-1 min-w-0 items-center gap-2">
+                      <p className="text-sm font-medium text-foreground truncate">{s.name}</p>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          s.isActive
+                            ? "bg-[#DCFCE7] text-[#166534] dark:bg-[#0F3320] dark:text-[#4ADE80]"
+                            : "bg-muted text-muted-foreground"
+                        }`}
+                      >
+                        {s.isActive ? t(language, "On", "चालू") : t(language, "Off", "बन्द")}
+                      </span>
+                      {!s.isBookable && <Badge className="ml-1" variant="secondary">{t(language, "Info only", "जानकारी")}</Badge>}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 w-full sm:w-auto sm:justify-end">
+                      <PriceEditor
+                        label={`${t(language, "Price", "मूल्य")} - ${s.name}`}
+                        value={String(Number(s.price))}
+                        currency={currency}
+                        busy={Boolean(savingPrices[s.id])}
+                        onSave={(raw) => void updatePrice(s, raw)}
+                        className="flex-1 sm:w-auto sm:flex-none"
+                      />
+                      <Switch
+                        checked={s.isActive}
+                        disabled={Boolean(togglingIds[s.id])}
+                        onCheckedChange={() => void toggleActive(s)}
+                        aria-label={`Toggle ${s.name}`}
+                      />
+                    </div>
                   </div>
                 ))}
               </CardContent>
@@ -739,6 +861,7 @@ export default function BookingServicesClient({
                         <button
                           type="button"
                           onClick={() => toggleActive(s)}
+                          disabled={Boolean(togglingIds[s.id])}
                           className={`text-xs px-2.5 py-1 rounded-full font-medium transition-colors shrink-0 ${
                             s.isActive
                               ? "bg-[#DCFCE7] text-[#166534] hover:bg-[#BBF7D0] dark:bg-[#0F3320] dark:text-[#4ADE80]"

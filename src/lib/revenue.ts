@@ -157,6 +157,8 @@ export interface RevenueBucket {
 export interface RevenuePayment {
   id: string;
   type: "ORDER" | "BOOKING";
+  /** Where the money came from: a table session, the customer QR, or a booking. */
+  source: "TABLE_ORDER" | "REMOTE_ORDER" | "BOOKING";
   amount: number;
   method: PaymentMethod;
   paidAt: string;
@@ -303,6 +305,13 @@ export async function getRevenueSummary(
             _count: { select: { orders: true } },
           },
         },
+        order: {
+          select: {
+            orderNumber: true,
+            source: true,
+            customer: { select: { name: true, phone: true } },
+          },
+        },
       },
     }) : Promise.resolve([]),
   ]);
@@ -338,22 +347,33 @@ export async function getRevenueSummary(
     buckets: buckets.map((b) => ({ ...b, amount: Math.round(b.amount * 100) / 100 })),
     payments: payments.map((payment) => {
       let detail = "";
+      let source: RevenuePayment["source"] = "TABLE_ORDER";
       if (payment.type === "BOOKING") {
+        source = "BOOKING";
         const b = payment.booking;
         detail = b
           ? `${b.service?.name ?? b.serviceName ?? "Service"}${b.planName ? ` · ${b.planName}` : ""} · ${b.contactName}`
           : "Booking";
       } else {
         const s = payment.tableSession;
-        detail = s
-          ? `Table ${s.table.tableNumber} · ${s._count.orders} ${
-              s._count.orders === 1 ? "order" : "orders"
-            }`
-          : "Table checkout";
+        if (payment.order?.source === "REMOTE_CUSTOMER") {
+          source = "REMOTE_ORDER";
+          const who = payment.order.customer
+            ? ` · ${payment.order.customer.name}${payment.order.customer.phone ? ` (${payment.order.customer.phone})` : ""}`
+            : "";
+          detail = `Customer QR · #${payment.order.orderNumber}${who}`;
+        } else if (s) {
+          detail = `Table ${s.table.tableNumber} · ${s._count.orders} ${
+            s._count.orders === 1 ? "order" : "orders"
+          }`;
+        } else {
+          detail = "Order payment";
+        }
       }
       return {
         id: payment.id,
         type: payment.type,
+        source,
         amount: Number(payment.amount),
         method: payment.method,
         paidAt: payment.paidAt.toISOString(),

@@ -2,16 +2,20 @@
 
 import * as React from "react";
 import { QRCodeSVG } from "qrcode.react";
+import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 import { t } from "@/lib/i18n";
-import { Copy, Download, Eye, Printer, QrCode } from "lucide-react";
+import { Copy, Download, Printer, QrCode, Smartphone, Users, CheckCircle2, XCircle } from "lucide-react";
 
 interface Props {
   slug: string;
   name: string;
   language?: string;
+  orderingEnabled?: boolean;
+  bookingEnabled?: boolean;
+  showRegisterLink?: boolean;
 }
 
 function roundedRectPath(
@@ -53,12 +57,19 @@ function drawCenteredText(
 }
 
 /**
- * Stable catalogue QR available in Settings for every business.
- * It points to the public business page (/r/[slug]) which shows the catalogue
- * and bookings together in read-only mode, including catalogue-only businesses.
- * No ordering or booking behaviour is changed.
+ * One permanent registered-customer QR for every business, independent of
+ * table QRs. It points to /r/[slug]/customer where customers verify their
+ * registered mobile number by OTP and then use the features their plan enables
+ * (remote ordering, remote bookings, catalogue browsing).
  */
-export default function CustomerQrCard({ slug, name, language = "EN" }: Props) {
+export default function CustomerQrCard({
+  slug,
+  name,
+  language = "EN",
+  orderingEnabled = true,
+  bookingEnabled = false,
+  showRegisterLink = false,
+}: Props) {
   const { toast } = useToast();
   const origin = React.useSyncExternalStore(
     () => () => {},
@@ -66,14 +77,15 @@ export default function CustomerQrCard({ slug, name, language = "EN" }: Props) {
     () => ""
   );
   const [downloading, setDownloading] = React.useState(false);
-  const publicUrl = origin ? `${origin}/r/${slug}` : "";
-  const displayUrl = origin ? `/r/${slug}` : "";
+  const publicUrl = origin ? `${origin}/r/${slug}/customer` : "";
+  const displayUrl = `/r/${slug}/customer`;
+  const catalogueUrl = `/r/${slug}`;
 
-  const copyLink = async () => {
-    if (!publicUrl) return;
+  const copyLink = async (url: string, label = t(language, "Link copied", "लिंक कपी भयो")) => {
+    if (!url) return;
     try {
-      await navigator.clipboard.writeText(publicUrl);
-      toast({ title: t(language, "Link copied", "लिंक कपी भयो"), variant: "success" });
+      await navigator.clipboard.writeText(url);
+      toast({ title: label, variant: "success" });
     } catch {
       toast({ title: t(language, "Could not copy link", "लिंक कपी गर्न सकिएन"), variant: "destructive" });
     }
@@ -117,7 +129,7 @@ export default function CustomerQrCard({ slug, name, language = "EN" }: Props) {
       drawCenteredText(ctx, name, W / 2, 130, "800 56px Inter, sans-serif", "#ffffff", 840);
       drawCenteredText(
         ctx,
-        t(language, "VIEW CATALOGUE & BOOKINGS", "क्याटलग र बुकिङ हेर्नुहोस्"),
+        t(language, "REGISTERED CUSTOMER QR", "दर्ता ग्राहक QR कोड"),
         W / 2,
         205,
         "600 26px Inter, sans-serif",
@@ -150,25 +162,26 @@ export default function CustomerQrCard({ slug, name, language = "EN" }: Props) {
 
       drawCenteredText(
         ctx,
-        t(language, "Scan to view · read only", "हेर्न स्क्यान गर्नुहोस् · केवल हेर्न मिल्छ"),
+        t(language, "Scan to verify · order & book", "स्क्यान गरी प्रमाणित गर्नुहोस् · अर्डर र बुकिङ"),
         W / 2,
         cardY + cardH - 52,
         "700 28px Inter, sans-serif",
-        "#0b0f19"
+        "#0b0f19",
+        760
       );
 
       drawCenteredText(
         ctx,
         t(
           language,
-          "Scan with your phone camera to view the catalogue and bookings.",
-          "क्याटलग र बुकिङ हेर्न आफ्नो फोन क्यामेराले स्क्यान गर्नुहोस्।"
+          "Verify your registered mobile number to place orders and bookings.",
+          "अर्डर र बुकिङका लागि दर्ता गरिएको मोबाइल नम्बर प्रमाणित गर्नुहोस्।"
         ),
         W / 2,
         H - 180,
         "500 26px Inter, sans-serif",
         "#c6cbd8",
-        760
+        780
       );
       ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
       ctx.fillRect(250, H - 120, W - 500, 1);
@@ -176,7 +189,7 @@ export default function CustomerQrCard({ slug, name, language = "EN" }: Props) {
 
       const link = document.createElement("a");
       link.href = canvas.toDataURL("image/png");
-      link.download = `${slug}-customer-view-qr.png`;
+      link.download = `${slug}-registered-customer-qr.png`;
       link.click();
       toast({ title: t(language, "QR downloaded", "QR डाउनलोड भयो"), variant: "success" });
     } catch {
@@ -186,12 +199,17 @@ export default function CustomerQrCard({ slug, name, language = "EN" }: Props) {
     }
   };
 
+  const features = [
+    { label: t(language, "Order online", "अनलाइन अर्डर"), enabled: orderingEnabled },
+    { label: t(language, "Book services", "सेवा बुकिङ"), enabled: bookingEnabled },
+  ];
+
   return (
-    <Card id="catalogue-qr">
+    <Card id="customer-qr-card">
       <CardHeader>
         <CardTitle className="text-base flex items-center gap-2">
           <QrCode className="w-4 h-4 text-primary-text" />
-          {t(language, "Catalogue QR Code", "क्याटलग QR कोड")}
+          {t(language, "Registered Customer QR Code", "दर्ता ग्राहक QR कोड")}
         </CardTitle>
       </CardHeader>
       <CardContent>
@@ -205,25 +223,51 @@ export default function CustomerQrCard({ slug, name, language = "EN" }: Props) {
           </div>
           <div className="space-y-2 flex-1 min-w-0">
             <p className="flex items-center gap-1.5 text-sm font-medium text-foreground">
-              <Eye className="w-4 h-4 text-primary-text shrink-0" />
+              <Smartphone className="w-4 h-4 text-primary-text shrink-0" />
               {t(
                 language,
-                "One permanent QR for your public catalogue",
-                "क्याटलग र बुकिङ एकै ठाउँमा केवल हेर्नका लागि एउटा QR"
+                "One permanent QR for registered customers — separate from table QRs",
+                "दर्ता ग्राहकहरूका लागि एउटा स्थायी QR — टेबल QR भन्दा छुट्टै"
               )}
             </p>
             <p className="text-xs text-muted-foreground">
               {t(
                 language,
-                "Works without tables, including catalogue-only businesses. The link stays the same when you update catalogue items.",
-                "क्याटलग मात्र भएका व्यवसायका लागि पनि काम गर्छ। स्क्यान गर्दा तपाईंको सार्वजनिक पेज खुल्छ, जहाँ ग्राहकले अर्डर वा बुकिङ नगरी हेर्न मात्र सक्छन्।"
+                "Customers verify their mobile number once by OTP. Names can repeat, but each mobile number is unique per business. Orders show the customer's name and number instead of a table number.",
+                "ग्राहकले एकपटक मोबाइल नम्बर OTP मार्फत प्रमाणित गर्छन्। नाम उस्तै हुन सक्छ तर मोबाइल नम्बर व्यवसायका लागि अद्वितीय हुन्छ। अर्डरमा टेबल नम्बरको सट्टा ग्राहकको नाम र नम्बर देखिन्छ।"
               )}
             </p>
-            {displayUrl && (
-              <p className="text-xs text-muted-foreground">
-                {t(language, "Link", "लिंक")}:{" "}
-                <code className="bg-muted px-1.5 py-0.5 rounded text-foreground">{displayUrl}</code>
-              </p>
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              {features.map((feature) => (
+                <span
+                  key={feature.label}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                    feature.enabled
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      : "border-border bg-muted/50 text-muted-foreground"
+                  }`}
+                >
+                  {feature.enabled ? <CheckCircle2 className="w-3 h-3" /> : <XCircle className="w-3 h-3" />}
+                  {feature.label}
+                </span>
+              ))}
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 text-emerald-700 px-2 py-0.5 text-[11px] font-medium">
+                <CheckCircle2 className="w-3 h-3" />
+                {t(language, "Catalogue", "क्याटलग")}
+              </span>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {t(language, "Link", "लिंक")}:{" "}
+              <code className="bg-muted px-1.5 py-0.5 rounded text-foreground break-all">{displayUrl}</code>
+            </p>
+            {showRegisterLink && (
+              <Link
+                href="/admin/customers"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-primary-text hover:underline"
+              >
+                <Users className="w-3.5 h-3.5" />
+                {t(language, "Register customers", "ग्राहक दर्ता गर्नुहोस्")}
+              </Link>
             )}
             <div className="flex flex-wrap gap-2 pt-1">
               <Button
@@ -245,7 +289,7 @@ export default function CustomerQrCard({ slug, name, language = "EN" }: Props) {
               <Button
                 type="button"
                 variant="outline"
-                onClick={copyLink}
+                onClick={() => void copyLink(publicUrl)}
                 disabled={!publicUrl}
                 size="sm"
               >
@@ -253,6 +297,17 @@ export default function CustomerQrCard({ slug, name, language = "EN" }: Props) {
                 {t(language, "Copy link", "लिंक कपी")}
               </Button>
             </div>
+            <p className="text-[11px] text-muted-foreground pt-1">
+              {t(language, "Public view-only catalogue:", "सार्वजनिक केवल-हेर्ने क्याटलग:")}{" "}
+              <button
+                type="button"
+                onClick={() => void copyLink(origin ? `${origin}${catalogueUrl}` : catalogueUrl, t(language, "Catalogue link copied", "क्याटलग लिंक कपी भयो"))}
+                disabled={!origin}
+                className="underline underline-offset-2 hover:text-foreground disabled:opacity-60"
+              >
+                {catalogueUrl}
+              </button>
+            </p>
           </div>
         </div>
       </CardContent>

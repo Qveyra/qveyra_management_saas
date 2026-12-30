@@ -60,7 +60,7 @@ export async function POST(
       restaurantId: session.restaurantId,
       type: "ASSISTANCE_REQUEST",
       title: assistanceTitle(lang),
-      message: assistanceMessage(lang, session.customerName, table?.tableNumber),
+      message: assistanceMessage(lang, session.customerName, table?.tableNumber, session.customerPhone),
       link: "/admin/notifications",
     });
 

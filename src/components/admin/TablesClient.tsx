@@ -34,16 +34,17 @@ export default function TablesClient({ tables, restaurantSlug }: Props) {
   const [tableNumber, setTableNumber] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Auto-refresh tables every 3 seconds to show active sessions instantly
+  // Refresh tables periodically (not every 3s) and only while visible: a full
+  // server-component refresh every 3s saturated the DB and caused UI lag.
   useEffect(() => {
-    const interval = setInterval(() => {
-      if (!isOpen && !isSubmitting) {
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible" && !isOpen && !isSubmitting) {
         startTransition(() => {
           router.refresh();
         });
       }
-    }, 3000);
-    return () => clearInterval(interval);
+    }, 15000);
+    return () => window.clearInterval(interval);
   }, [router, isOpen, isSubmitting]);
 
   const handleAddTable = async (e: React.FormEvent) => {

@@ -4,9 +4,9 @@ import { useEffect, useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { cn, formatCurrency } from "@/lib/utils";
-import { t } from "@/lib/i18n";
+import { orderStatusLabel, t } from "@/lib/i18n";
 import { useToast } from "@/components/ui/toast";
-import { computeBill, flattenSessionOrders } from "@/lib/session-math";
+import { computeBill, flattenSessionOrders, isSessionCheckoutEligible } from "@/lib/session-math";
 import type { SessionBill, SessionOrder } from "@/lib/session-math";
 import { downloadCsv, todayStamp } from "@/lib/csv";
 import ItemActions from "@/components/admin/ItemActions";
@@ -42,6 +42,7 @@ interface SessionData {
   id: string;
   status: string;
   customerName: string | null;
+  customerPhone?: string | null;
   applyTax: boolean;
   applyServiceCharge: boolean;
   startedAt: string;
@@ -62,12 +63,31 @@ interface Restaurant {
 
 interface Props {
   sessions: SessionData[];
+  remoteOrders?: Array<{
+    id: string;
+    orderNumber: number;
+    status: string;
+    source: string;
+    deliveryAddress: string | null;
+    notes: string | null;
+    subtotal: string;
+    taxAmount: string;
+    serviceChargeAmount: string;
+    total: string;
+    createdAt: string;
+    statusChangedAt?: string;
+    customer: { name: string; phone: string } | null;
+    payment: { id: string; method: string; paidAt: string } | null;
+    orderItems: SessionItemData[];
+  }>;
   restaurant?: Restaurant;
   /** Session to bring into view when the dashboard links to a specific table. */
   focusSessionId?: string;
+  /** Remote order to bring into view when a notification links to it. */
+  focusOrderId?: string;
 }
 
-export default function OrdersClient({ sessions, restaurant, focusSessionId }: Props) {
+export default function OrdersClient({ sessions, remoteOrders = [], restaurant, focusSessionId, focusOrderId }: Props) {
   const router = useRouter();
   const { toast } = useToast();
   const lang = restaurant?.language ?? "EN";
@@ -76,12 +96,15 @@ export default function OrdersClient({ sessions, restaurant, focusSessionId }: P
   const [view, setView] = useState<"running" | "all">("running");
   const [, startTransition] = useTransition();
 
-  // Auto-refresh via router.refresh() so the kitchen always sees the latest item states.
+  // Refresh the kitchen view periodically, but only while the tab is visible
+  // and nothing is being mutated. Hidden/repeating polls caused noticeable lag.
   useEffect(() => {
-    const interval = setInterval(() => {
-      if (!updatingOrderId) startTransition(() => router.refresh());
-    }, 3000);
-    return () => clearInterval(interval);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible" && !updatingOrderId) {
+        startTransition(() => router.refresh());
+      }
+    }, 10000);
+    return () => window.clearInterval(interval);
   }, [router, updatingOrderId]);
 
   const changeOrderStatus = async (orderId: string, status: string) => {
@@ -103,6 +126,31 @@ export default function OrdersClient({ sessions, restaurant, focusSessionId }: P
       startTransition(() => router.refresh());
     } catch {
       toast({ title: t(lang, "Error", "त्रुटि"), variant: "destructive", description: t(lang, "Could not update the order.", "अर्डर अपडेट गर्न सकिएन।") });
+    } finally {
+      setUpdatingOrderId(null);
+    }
+  };
+
+  const actRemote = async (orderId: string, action: "ACCEPT" | "REJECT" | "COMPLETE") => {
+    if (action === "REJECT" && !window.confirm(t(lang, "Reject this remote order?", "यो दूरस्थ अर्डर अस्वीकार गर्ने हो?"))) return;
+    setUpdatingOrderId(orderId);
+    try {
+      const res = await fetch(`/api/admin/orders/${orderId}/remote`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Failed");
+      toast({
+        title: action === "ACCEPT" ? t(lang, "Order accepted ✓", "अर्डर स्वीकृत ✓")
+          : action === "REJECT" ? t(lang, "Order rejected", "अर्डर अस्वीकृत")
+            : t(lang, "Order completed & payment recorded ✓", "अर्डर सम्पन्न र भुक्तानी दर्ता ✓"),
+        variant: action === "REJECT" ? "destructive" : "success",
+      });
+      startTransition(() => router.refresh());
+    } catch (error) {
+      toast({ title: t(lang, "Error", "त्रुटि"), variant: "destructive", description: error instanceof Error ? error.message : undefined });
     } finally {
       setUpdatingOrderId(null);
     }
@@ -149,6 +197,22 @@ export default function OrdersClient({ sessions, restaurant, focusSessionId }: P
 
   const open = derived.withStats;
 
+  const visibleRemoteOrders = useMemo(
+    () => remoteOrders.filter((order) => (
+      view === "all" || (order.status !== "REJECTED" && !order.payment && !order.orderItems.every((i) => i.status === "SERVED" || i.status === "CANCELLED"))
+    )),
+    [remoteOrders, view]
+  );
+
+  useEffect(() => {
+    if (!focusOrderId) return;
+    const frame = requestAnimationFrame(() => {
+      const target = document.querySelector<HTMLElement>(`[data-remote-order-id="${focusOrderId}"]`);
+      target?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusOrderId, view, visibleRemoteOrders.length]);
+
   useEffect(() => {
     if (!focusSessionId) return;
     const frame = requestAnimationFrame(() => {
@@ -166,6 +230,7 @@ export default function OrdersClient({ sessions, restaurant, focusSessionId }: P
         "Table",
         "Session status",
         "Customer",
+        "Customer mobile",
         "Order #",
         "Order status",
         "Item",
@@ -185,6 +250,7 @@ export default function OrdersClient({ sessions, restaurant, focusSessionId }: P
           session.table.tableNumber,
           session.status,
           session.customerName ?? "",
+          session.customerPhone ?? "",
           "",
           "",
           "",
@@ -204,6 +270,7 @@ export default function OrdersClient({ sessions, restaurant, focusSessionId }: P
           session.table.tableNumber,
           session.status,
           session.customerName ?? "",
+          session.customerPhone ?? "",
           item.orderNumber,
           item.orderStatus,
           item.menuItemName,
@@ -215,6 +282,27 @@ export default function OrdersClient({ sessions, restaurant, focusSessionId }: P
           item.note ?? "",
           bill.total,
           session.startedAt,
+        ]);
+      }
+    }
+    for (const order of visibleRemoteOrders) {
+      for (const item of order.orderItems) {
+        rows.push([
+          t(lang, "Customer QR", "ग्राहक QR"),
+          "REMOTE",
+          order.customer?.name ?? "",
+          order.customer?.phone ?? "",
+          order.orderNumber,
+          order.status,
+          item.menuItemName,
+          item.variantName ?? "",
+          item.quantity,
+          item.unitPrice,
+          item.subtotal,
+          item.isSpicy ? "Yes" : "No",
+          item.note ?? "",
+          order.total,
+          order.createdAt,
         ]);
       }
     }
@@ -319,6 +407,110 @@ export default function OrdersClient({ sessions, restaurant, focusSessionId }: P
         </div>
       )}
 
+      {visibleRemoteOrders.length > 0 && (
+        <div className="space-y-3">
+          <h2 className="text-lg font-semibold text-foreground">{t(lang, "Remote Customer Orders", "दूरस्थ ग्राहक अर्डरहरू")}</h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start">
+            {visibleRemoteOrders.map((order) => {
+              const isPaid = Boolean(order.payment);
+              const isRejected = order.status === "REJECTED";
+              const items = order.orderItems.map((item) => ({
+                ...item,
+                orderId: order.id,
+                orderNumber: order.orderNumber,
+                orderStatus: order.status,
+                orderSource: order.source,
+              })) as unknown as import("@/lib/session-math").SessionItem[];
+              return (
+                <div
+                  key={order.id}
+                  data-remote-order-id={order.id}
+                  className={cn(
+                    "rounded-2xl border bg-card p-4 space-y-3 transition-[border-color,box-shadow] hover:border-primary/30",
+                    order.id === focusOrderId ? "border-primary/60 ring-2 ring-primary/15" : "border-border"
+                  )}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-semibold">Order #{order.orderNumber}</p>
+                      <span className="rounded-full border border-border bg-muted/50 px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                        {t(lang, "Customer QR", "ग्राहक QR")}
+                      </span>
+                      <StatusChip status={isPaid ? "COMPLETED" : order.status} label={isPaid ? t(lang, "Paid", "भुक्तानी भयो") : order.status} />
+                    </div>
+                    <span className="text-xs text-muted-foreground">{new Date(order.createdAt).toLocaleString()}</span>
+                  </div>
+                  <p className="text-sm font-medium flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-primary-text" />
+                    {order.customer?.name || t(lang, "Guest", "पाहुना")}
+                    {order.customer?.phone && ` · ${order.customer.phone}`}
+                  </p>
+                  {order.deliveryAddress && <p className="text-xs text-muted-foreground">{t(lang, "Delivery", "डेलिभरी")}: {order.deliveryAddress}</p>}
+                  {order.notes && <p className="text-xs text-muted-foreground">{t(lang, "Notes", "नोट")}: {order.notes}</p>}
+                  {!isPaid && !isRejected && items.length > 0 && (
+                    <div className="space-y-2">
+                      {["NEW", "PREPARING", "SERVED", "CANCELLED"].map((status) => {
+                        const list = items.filter((i) => i.status === status);
+                        if (list.length === 0) return null;
+                        return (
+                          <div key={status} className="space-y-1.5">
+                            <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-wide">
+                              {orderStatusLabel(status, lang)} ({list.length})
+                            </p>
+                            {list.map((item) => (
+                              <ItemActions
+                                key={item.id}
+                                item={item}
+                                currency={restaurant?.currency ?? "NPR"}
+                                lang={lang}
+                                onChange={() => startTransition(() => router.refresh())}
+                              />
+                            ))}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {isRejected && <p className="text-xs text-muted-foreground">{order.orderItems.map((i) => `${i.menuItemName} ×${i.quantity}`).join(", ")}</p>}
+                  <div className="border-t pt-3 flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold">{t(lang, "Total", "कुल")}: {formatCurrency(Number(order.total), restaurant?.currency)}</span>
+                    {!isPaid && !isRejected && (
+                      <div className="flex gap-2">
+                        {order.status === "PENDING" && (
+                          <>
+                            <button
+                              onClick={() => void actRemote(order.id, "ACCEPT")}
+                              disabled={updatingOrderId === order.id}
+                              className="h-9 px-3 rounded-lg bg-[#166534] hover:bg-[#14532d] text-white text-xs font-bold disabled:opacity-50"
+                            >
+                              {updatingOrderId === order.id ? <Loader2 className="w-4 h-4 animate-spin" /> : t(lang, "Accept", "स्वीकार")}
+                            </button>
+                            <button
+                              onClick={() => void actRemote(order.id, "REJECT")}
+                              disabled={updatingOrderId === order.id}
+                              className="h-9 px-3 rounded-lg border border-[#FECACA] text-[#DC2626] text-xs font-bold disabled:opacity-50"
+                            >
+                              {t(lang, "Reject", "अस्वीकार")}
+                            </button>
+                          </>
+                        )}
+                        <button
+                          onClick={() => void actRemote(order.id, "COMPLETE")}
+                          disabled={updatingOrderId === order.id}
+                          className="h-9 px-3 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-bold flex items-center gap-1 disabled:opacity-50"
+                        >
+                          <Receipt className="w-3.5 h-3.5" /> {t(lang, "Complete & Paid", "सम्पन्न र भुक्तानी")}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {open.length === 0 ? (
         <div className="text-center py-16 bg-card rounded-2xl border border-dashed border-border">
           <ClipboardList className="h-10 w-10 text-primary-text mx-auto mb-3" />
@@ -352,13 +544,21 @@ export default function OrdersClient({ sessions, restaurant, focusSessionId }: P
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-lg font-semibold text-foreground font-heading">Table {session.table.tableNumber}</span>
+                  <div className="flex flex-wrap gap-1">
+                    {Array.from(new Set(session.orders.map((order) => order.source))).map((source) => (
+                      <span key={source} className="rounded-full border border-border bg-muted/50 px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                        {source === "REMOTE_CUSTOMER" ? t(lang, "Remote customer", "दूरस्थ ग्राहक") : source === "WAITER" ? t(lang, "Admin / waiter", "एडमिन / वेटर") : t(lang, "Table QR", "टेबल QR")}
+                      </span>
+                    ))}
+                  </div>
                   <StatusChip
                     status={session.status === "ACTIVE" ? "READY" : "COMPLETED"}
                     label={t(lang, session.status === "ACTIVE" ? "Open" : "Closed", session.status === "ACTIVE" ? "खुला" : "बन्द")}
                   />
-                  {session.customerName && (
+                  {(session.customerName || session.customerPhone) && (
                     <span className="text-xs text-primary-text bg-muted px-2 py-0.5 rounded-full flex items-center gap-1">
-                      <Users className="w-3 h-3" /> {session.customerName}
+                      <Users className="w-3 h-3" /> {session.customerName || t(lang, "Guest", "पाहुना")}
+                      {session.customerPhone && ` · ${session.customerPhone}`}
                     </span>
                   )}
                   <span
@@ -430,7 +630,7 @@ export default function OrdersClient({ sessions, restaurant, focusSessionId }: P
           tableNumber={billFor.session.table.tableNumber}
           isClosed={billFor.session.status === "CLOSED"}
           ordersCount={billFor.session.orders.length}
-          unfinishedOrders={billFor.session.orders.filter((order) => order.status !== "COMPLETED" && order.status !== "REJECTED").length}
+          unfinishedOrders={isSessionCheckoutEligible(billFor.session.orders) ? 0 : 1}
           bill={billFor.bill}
           currency={restaurant?.currency ?? "NPR"}
           lang={lang}

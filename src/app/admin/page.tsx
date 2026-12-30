@@ -95,7 +95,7 @@ export default async function AdminDashboard({ searchParams }: { searchParams: P
       prisma.menuItem.count({ where: { restaurantId: user.restaurantId!, isDraft: true } }),
       prisma.category.count({ where: { restaurantId: user.restaurantId!, isActive: true } }),
     ]) : Promise.resolve(null),
-    showOrders || showBookings ? prisma.businessCustomer.count({ where: { restaurantId: user.restaurantId! } }) : Promise.resolve(0),
+    prisma.businessCustomer.count({ where: { restaurantId: user.restaurantId! } }),
   ]);
 
   const plan = planRow?.name ?? (restaurant?.plan ? restaurant.plan.replace(/_/g, " ") : "No plan");
@@ -117,8 +117,8 @@ export default async function AdminDashboard({ searchParams }: { searchParams: P
     ...(showTables ? [{ labelEn: "Open QR codes", labelNep: "QR कोड खोल्नुहोस्", href: "/admin/tables", icon: QrCode }] : []),
     ...(showOrders ? [{ labelEn: "Mark ready", labelNep: "तयार चिन्ह लगाउनुहोस्", href: "/admin/orders", icon: ChefHat }] : []),
     ...(showOrders || showTables ? [{ labelEn: "Generate bill", labelNep: "बिल बनाउनुहोस्", href: showTables ? "/admin/tables" : "/admin/orders", icon: Receipt }] : []),
-    ...(showMenu ? [{ labelEn: "Catalogue QR", labelNep: "क्याटलग QR", href: "/admin/settings#catalogue-qr", icon: QrCode }] : []),
-    ...(showOrders || showBookings ? [{ labelEn: "Our customers", labelNep: "हाम्रा ग्राहकहरू", href: "/admin/customers", icon: Users }] : []),
+    ...(showMenu ? [{ labelEn: "Catalogue QR", labelNep: "क्याटलग QR", href: "/admin/settings#customer-qr-card", icon: QrCode }] : []),
+    { labelEn: "Our customers & QR", labelNep: "हाम्रा ग्राहक र QR", href: "/admin/customers", icon: Users },
   ];
 
   const smallStats: { labelEn: string; labelNep: string; value: string | number; noteEn: string; noteNep: string; icon: LucideIcon; href: string }[] = [
@@ -169,7 +169,7 @@ export default async function AdminDashboard({ searchParams }: { searchParams: P
           href: "/admin/orders",
         }] : [])),
     ...(showMenu && catalogueMetrics ? [{ labelEn: "Published catalogue items", labelNep: "प्रकाशित क्याटलग वस्तु", value: catalogueMetrics[0], noteEn: `${catalogueMetrics[2]} active categories · ${catalogueMetrics[1]} drafts`, noteNep: `${catalogueMetrics[2]} सक्रिय वर्ग · ${catalogueMetrics[1]} ड्राफ्ट`, icon: Sparkles, href: "/admin/menu" }] : []),
-    ...(showOrders || showBookings ? [{ labelEn: "Registered customers", labelNep: "दर्ता ग्राहक", value: totalCustomers, noteEn: "Business customers", noteNep: "व्यवसायका ग्राहक", icon: Users, href: "/admin/customers" }] : []),
+    { labelEn: "Registered customers", labelNep: "दर्ता ग्राहक", value: totalCustomers, noteEn: "Customer QR + walk-in attribution", noteNep: "ग्राहक QR + टेबल ग्राहक", icon: Users, href: "/admin/customers" },
   ];
 
   const setupRemaining = overview.setup.filter((step) => !step.done);

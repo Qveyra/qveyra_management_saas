@@ -1,6 +1,5 @@
 import { requireRestaurantAdmin } from "@/lib/auth-guard";
 import { prisma } from "@/lib/prisma";
-import { getAdminBookableServices } from "@/lib/db";
 import { canBookings, getAdminAccessContext } from "@/lib/admin-access";
 import { t } from "@/lib/i18n";
 import Link from "next/link";
@@ -20,15 +19,36 @@ export default async function MenuPage() {
     prisma.category.findMany({
       where: { restaurantId },
       orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
-      include: {
+      // Lean projection: no _count subqueries on every item and variant, and
+      // no JSON stringify/parse round trip before passing to the client.
+      select: {
+        id: true,
+        name: true,
+        isActive: true,
         menuItems: {
           orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
-          include: {
+          select: {
+            id: true,
+            name: true,
+            description: true,
+            catalogueType: true,
+            referenceCode: true,
+            unitLabel: true,
+            specifications: true,
+            isFeatured: true,
+            priceOnRequest: true,
+            isDraft: true,
+            price: true,
+            imageUrl: true,
+            isAvailable: true,
+            hasSpicyOption: true,
+            hasNoteOption: true,
+            discountPercent: true,
+            foodType: true,
             variants: {
               orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
-              include: { _count: { select: { orderItems: true } } },
+              select: { id: true, name: true, price: true, isAvailable: true },
             },
-            _count: { select: { orderItems: true } },
           },
         },
       },
@@ -52,7 +72,45 @@ export default async function MenuPage() {
   const lang = restaurant?.language ?? "EN";
   const accessCtx = restaurant ? await getAdminAccessContext(restaurant) : null;
   const bookingsEnabled = accessCtx ? canBookings(accessCtx) : false;
-  const bookableServices = bookingsEnabled ? await getAdminBookableServices(restaurantId) : [];
+  const services = bookingsEnabled
+    ? await prisma.bookableService.findMany({
+        where: { restaurantId },
+        orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+        select: {
+          id: true,
+          name: true,
+          type: true,
+          description: true,
+          price: true,
+          imageUrl: true,
+          capacity: true,
+          venueCount: true,
+          slotDurationMinutes: true,
+          openingMinutes: true,
+          closingMinutes: true,
+          isBookable: true,
+          isActive: true,
+          plans: {
+            orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+            select: { id: true, name: true, durationMinutes: true, price: true, sortOrder: true, isActive: true },
+          },
+        },
+      })
+    : [];
+
+  const serializedCategories = categories.map((category) => ({
+    ...category,
+    menuItems: category.menuItems.map((item) => ({
+      ...item,
+      price: String(item.price),
+      variants: item.variants.map((variant) => ({ ...variant, price: String(variant.price) })),
+    })),
+  }));
+  const serializedServices = services.map((service) => ({
+    ...service,
+    price: String(service.price),
+    plans: service.plans.map((plan) => ({ ...plan, price: String(plan.price) })),
+  }));
 
   return (
     <div className="space-y-6">
@@ -83,8 +141,8 @@ export default async function MenuPage() {
         </div>
       </div>
       <MenuPageClient
-        categories={JSON.parse(JSON.stringify(categories))}
-        bookableServices={JSON.parse(JSON.stringify(bookableServices))}
+        categories={serializedCategories}
+        bookableServices={serializedServices}
         bookingsEnabled={bookingsEnabled}
         accountType={restaurant?.accountType ?? "RESTAURANT"}
         currency={restaurant?.currency ?? "Rs."}

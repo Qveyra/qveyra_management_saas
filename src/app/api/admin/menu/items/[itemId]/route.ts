@@ -125,7 +125,7 @@ export async function PATCH(
                 name: v.name,
                 price: v.price,
                 foodType: v.foodType ?? null,
-                isAvailable: v.isAvailable ?? true,
+                isAvailable: v.isAvailable ?? currentById.get(v.id)?.isAvailable ?? true,
               },
             })
           );

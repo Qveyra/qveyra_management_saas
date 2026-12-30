@@ -30,6 +30,38 @@ export const ALL_FEATURES_MARKER = "ALL_CURRENT_FEATURES";
 
 export const ALL_FEATURE_KEYS = FEATURE_CATALOG.map((f) => f.key);
 
+/**
+ * Toggle a single feature in a plan draft.
+ *
+ * An empty selection is valid: it means the plan grants nothing (view-only
+ * fallback is handled elsewhere). Never silently promote an empty list to the
+ * `ALL_CURRENT_FEATURES` marker — unticking the last feature must not grant
+ * every feature.
+ */
+export function togglePlanFeature(
+  featureKeys: ReadonlySet<string>,
+  key: string,
+  allKeys: readonly string[] = ALL_FEATURE_KEYS
+): Set<string> {
+  const next = new Set(featureKeys);
+  if (next.has(ALL_FEATURES_MARKER)) {
+    next.clear();
+    for (const featureKey of allKeys) {
+      if (featureKey !== key) next.add(featureKey);
+    }
+    return next;
+  }
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  return next;
+}
+
+/** Convert a plan draft's feature set to the JSON payload stored on Plan. */
+export function serializePlanFeatures(featureKeys: ReadonlySet<string>): string[] {
+  if (featureKeys.has(ALL_FEATURES_MARKER)) return [ALL_FEATURES_MARKER];
+  return ALL_FEATURE_KEYS.filter((key) => featureKeys.has(key));
+}
+
 export const FEATURE_GROUPS: { key: FeatureDef["group"]; label: string }[] = [
   { key: "menu", label: "Menu & Profile" },
   { key: "ordering", label: "Ordering" },

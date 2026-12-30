@@ -34,6 +34,9 @@ export default async function BookingOnlySettingsPage() {
           canManageBookings: canBookings(access),
           canManageOrders: canManageOrders(access),
           canUseQrTables: canUseQrTables(access),
+          customerOrderingEnabled: false,
+          customerBookingEnabled: canBookings(access),
+          canRegisterCustomers: canBookings(access),
         }}
       />
     </div>

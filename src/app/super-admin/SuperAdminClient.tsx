@@ -522,7 +522,7 @@ export default function SuperAdminClient({ businesses, plans, filtered = false, 
                   <p className="md:col-span-2 text-xs text-purple-200/80">
                     Set the number of days until this business is automatically <strong>deactivated</strong> (its data is never deleted).
                     Check &ldquo;Never expires&rdquo; to keep it on indefinitely. The limit controls the maximum number of QR tables
-                    the business can create. Assigning a star number puts the business on the STAR plan with an active, never-expiring subscription.
+                    the business can create. Assigning a star number keeps the current plan and sets an active, never-expiring subscription.
                   </p>
                   <div className="md:col-span-2 flex gap-2">
                     <button disabled={editSaving} className="px-4 py-2 rounded-lg bg-[#7C3AED] text-sm font-medium text-white disabled:opacity-50">

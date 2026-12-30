@@ -68,7 +68,7 @@ describe("admin capability helpers", () => {
     expect(canUseQrTables(ctx)).toBe(false);
   });
 
-  it("allows generic ordering in non-restaurant workspaces but keeps QR tables restaurant-oriented", () => {
+  it("allows QR tables in every account type when the plan grants them", () => {
     const catalogueBusiness = ctxWith(
       ["digital_menu", "menu_management", "qr_tables", "ordering", "order_management"],
       true,
@@ -77,8 +77,8 @@ describe("admin capability helpers", () => {
     expect(canUseMenu(catalogueBusiness)).toBe(true);
     expect(canTakeOrders(catalogueBusiness)).toBe(true);
     expect(canManageOrders(catalogueBusiness)).toBe(true);
-    expect(canUseQrTables(catalogueBusiness)).toBe(false);
-    expect(isAdminRouteAllowed("/admin/tables", catalogueBusiness)).toBe(false);
+    expect(canUseQrTables(catalogueBusiness)).toBe(true);
+    expect(isAdminRouteAllowed("/admin/tables", catalogueBusiness)).toBe(true);
     expect(isAdminRouteAllowed("/admin/orders", catalogueBusiness)).toBe(true);
   });
 });
@@ -101,10 +101,11 @@ describe("central admin route policy", () => {
     }
   });
 
-  it("limits customer management to businesses with ordering or booking", () => {
+  it("makes customer management available to every business", () => {
     expect(isAdminRouteAllowed("/admin/customers", ctxWith(["ordering"]))).toBe(true);
     expect(isAdminRouteAllowed("/admin/customers", ctxWith(["bookings"]))).toBe(true);
-    expect(isAdminRouteAllowed("/admin/customers", ctxWith(["digital_menu"]))).toBe(false);
+    expect(isAdminRouteAllowed("/admin/customers", ctxWith(["digital_menu"]))).toBe(true);
+    expect(isAdminRouteAllowed("/admin/customers", ctxWith([]))).toBe(true);
   });
 
   it("does not require QR tables for ordering pages", () => {
@@ -148,6 +149,8 @@ describe("feature-driven navigation", () => {
     expect(links).not.toContain("/admin/service");
     expect(links).not.toContain("/admin/orders");
     expect(links).not.toContain("/admin/revenue");
+    // The customer QR / customer records are still reachable (catalogue only).
+    expect(links).toContain("/admin/customers");
   });
 });
 
