@@ -111,7 +111,7 @@ export default function BookingServicesClient({
   // instead of blocking the whole list while one request is in flight.
   const [savingPrices, setSavingPrices] = React.useState<Record<string, boolean>>({});
   const [togglingIds, setTogglingIds] = React.useState<Record<string, boolean>>({});
-  const busyKeysRef = React.useRef<Set<string>>(new Set());
+  const [busyKeys, setBusyKeys] = React.useState<ReadonlySet<string>>(() => new Set());
   const [availabilitySearch, setAvailabilitySearch] = React.useState("");
   const [uploading, setUploading] = React.useState(false);
   const [defaultType, setDefaultType] = React.useState("OTHER");
@@ -300,8 +300,8 @@ export default function BookingServicesClient({
 
   const toggleActive = async (s: BookableService) => {
     const key = `toggle:${s.id}`;
-    if (busyKeysRef.current.has(key)) return;
-    busyKeysRef.current.add(key);
+    if (busyKeys.has(key)) return;
+    setBusyKeys((prev) => new Set(prev).add(key));
     const next = !s.isActive;
     setTogglingIds((prev) => ({ ...prev, [s.id]: true }));
     setServices((prev) => prev.map((item) => (item.id === s.id ? { ...item, isActive: next } : item)));
@@ -322,7 +322,11 @@ export default function BookingServicesClient({
       setServices((prev) => prev.map((item) => (item.id === s.id ? { ...item, isActive: s.isActive } : item)));
       toast({ title: t(language, "Could not update service", "सेवा अद्यावधिक गर्न सकिएन"), variant: "destructive" });
     } finally {
-      busyKeysRef.current.delete(key);
+      setBusyKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
       setTogglingIds((prev) => {
         const next = { ...prev };
         delete next[s.id];
@@ -333,14 +337,14 @@ export default function BookingServicesClient({
 
   const updatePrice = async (s: BookableService, rawPrice: string) => {
     const key = `price:${s.id}`;
-    if (busyKeysRef.current.has(key)) return;
+    if (busyKeys.has(key)) return;
     const raw = rawPrice.trim();
     const price = raw ? Number(raw) : Number.NaN;
     if (!raw || !Number.isFinite(price) || price < 0) {
       toast({ title: t(language, "Enter a valid price", "मान्य मूल्य हाल्नुहोस्"), variant: "destructive" });
       return;
     }
-    busyKeysRef.current.add(key);
+    setBusyKeys((prev) => new Set(prev).add(key));
     setSavingPrices((prev) => ({ ...prev, [s.id]: true }));
     const previous = s.price;
     setServices((prev) => prev.map((item) => item.id === s.id ? { ...item, price: price.toFixed(2) } : item));
@@ -362,7 +366,11 @@ export default function BookingServicesClient({
       setServices((prev) => prev.map((item) => item.id === s.id ? { ...item, price: previous } : item));
       toast({ title: error instanceof Error ? error.message : t(language, "Could not update price", "मूल्य अद्यावधिक गर्न सकिएन"), variant: "destructive" });
     } finally {
-      busyKeysRef.current.delete(key);
+      setBusyKeys((prev) => {
+        const next = new Set(prev);
+        next.delete(key);
+        return next;
+      });
       setSavingPrices((prev) => {
         const next = { ...prev };
         delete next[s.id];
