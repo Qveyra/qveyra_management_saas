@@ -269,6 +269,7 @@ docker stats --no-stream
 | 2026-12-29 | Final check (5 runs each) | 321 ms (SSH), instant in Mosh | 0.52 s | DERP(bom) | menu `/` **0.79 s** median, trackit `/` **0.90 s**, qveyra `/` **0.89 s**; menu health 1.13 s | ~9% | 1.2 GB (syslog ~250K/20min) |
 | 2026-12-30 | Logs cleanup + F1 edge cache (rules + Browser TTL fix), F2 skipped | 321 ms (SSH), instant in Mosh | 0.52 s | DERP(bom) | `trackit /` + `qveyra /` → `cf-cache-status: HIT` (`age: 1–10`), `cache-control: s-maxage=31536000, no-store` (`max-age=14400` removed), `menu /` + auth/API → `DYNAMIC`; absolute TTFB comparison polluted by Mac→CF edge congestion | ~9% | **255M** |
 | 2026-12-30 | Menu-saas auth origin fix (`AUTH_URL`) + CI lint fix + deploy | unchanged | 0.52 s | DERP(bom) | login → `https://menu.qveyra.com/admin`, logout → `https://menu.qveyra.com/login` (no `0.0.0.0:3000`), `/api/health` 1.36 s via tunnel | ~9% | 255M |
+| 2026-12-30 | **F1 clean-link 5-run check** (`cdn-cgi/trace` 0.038 s) | unchanged | 0.52 s | DERP(bom) | trackit `/` HIT median **0.48 s** (was 0.90 s), qveyra `/` HIT median **0.38 s** (was 0.89 s), menu `/` DYNAMIC median **0.64 s** (was 0.79 s) | ~9% | 255M |
 
 **Targets:** SSH echo < 40 ms (direct Tailscale or Mosh), `tailscale ping` direct, app TTFB from Mac < 500 ms, disk util < 50% under normal load, `/var/log` < 1 GB.
 
@@ -372,7 +373,7 @@ Expect `cf-cache-status: HIT` (+ `age:`) on the first two, ~0.4–0.5 s TTFB, `D
   - **Caveat 3 (deploy staleness):** Free plan documents a **2-hour minimum Edge Cache TTL** for some settings, so the 5-minute (300 s) Edge TTL in Rule 2 may be clamped. Until confirmed, after every app deploy do a free manual **Caching → Purge cache → Purge by hostname** for `trackit.qveyra.com` and `qveyra.com`.
 
 - [x] **6.2 F2 (BBR) SKIPPED 2026-12-30** by decision — `cloudflared` uses QUIC/UDP, so TCP BBR would not affect customer-facing latency; `tcp_congestion_control` remains `cubic`.
-- [x] **6.3 F1 complete** — both rules active, Browser TTL `Bypass cache` verified, no auth/API regressions; absolute TTFB gain still to be re-measured on a clean Mac→Cloudflare link.
+- [x] **6.3 F1 complete & measured on a clean link (2026-12-30)** — Mac→CF edge `cdn-cgi/trace` 0.038 s; `trackit.qveyra.com/` HIT median **0.48 s** (baseline 0.90 s, ~47% faster), `qveyra.com/` HIT median **0.38 s** (baseline 0.89 s, ~57% faster). `menu.qveyra.com/` stays `DYNAMIC` (Auth.js sets per-visitor cookies) with median 0.64 s; no auth/API regressions.
 
 ---
 
@@ -388,3 +389,4 @@ Expect `cf-cache-status: HIT` (+ `age:`) on the first two, ~0.4–0.5 s TTFB, `D
 - `menu-saas` `origin/main` had advanced from `34234b8` to `220f3c9` (registered customer QR ordering, fast availability controls, restored-session logout fix, etc.), but every `Deploy to home server` run failed at `npm run lint`:
   `src/app/admin/bookings/services/BookingServicesClient.tsx:762:47 error Error: Cannot access refs during render` (React Compiler lint on passing a function that reads `busyKeysRef.current` as a prop).
 - **Fix:** replaced `busyKeysRef` (`useRef<Set<string>>`) with `busyKeys` React state (`ReadonlySet<string>` + `setBusyKeys`), eliminating ref access in render. Local `npm run lint` (0 errors), `npm run typecheck`, and `npm test` (22 files / 130 tests) all pass. This unblocks CI + GHCR image build + home-server deploy.
+- **Second blocker found & fixed:** once lint passed, `Build and push` failed with `denied: permission_denied: The requested installation does not exist` because the repo was transferred from `AmanMahato2579/menu-saas` to `Qveyra/qveyra_management_saas` while `deploy.yml` still pushed to personal package `ghcr.io/amanmahato2579/menu-saas`. Changed `GHCR_OWNER` to `qveyra` in `.github/workflows/deploy.yml` (and `SERVER-SETUP.md`); server already authenticates to and can pull `ghcr.io/qveyra/*` (verified with `docker manifest inspect ghcr.io/qveyra/chowk-web:sha-935298a`).

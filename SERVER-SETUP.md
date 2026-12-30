@@ -41,7 +41,7 @@ Create two GitHub environments in **Settings → Environments**:
 
 ### GHCR package
 
-- Package: `ghcr.io/amanmahato2579/menu-saas` (lowercase).
+- Package: `ghcr.io/qveyra/menu-saas` (lowercase; moved to the Qveyra org alongside Chowk).
 - It is created automatically by the first workflow push.
 - Set it to **private** and confirm it is linked to this repository.
 
@@ -84,7 +84,7 @@ Create the non-secret deploy variables file (CI rewrites it on every deploy):
 
 ```bash
 sudo install -o root -g root -m 600 /dev/null /srv/menu-saas/deploy.env
-printf 'GHCR_OWNER=amanmahato2579\nIMAGE_TAG=sha-REPLACE_ME\n' \
+printf 'GHCR_OWNER=qveyra\nIMAGE_TAG=sha-REPLACE_ME\n' \
   | sudo tee /srv/menu-saas/deploy.env >/dev/null
 sudo chmod 600 /srv/menu-saas/deploy.env
 ```

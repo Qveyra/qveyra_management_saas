@@ -20,7 +20,7 @@ concurrency:
 
 env:
   NODE_VERSION: 22
-  GHCR_OWNER: amanmahato2579
+  GHCR_OWNER: qveyra
   IMAGE_NAME: menu-saas
   # Public values are baked into the bundle. Set them as repository variables
   # (preferred) or secrets before the first deploy.
