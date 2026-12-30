@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { logoutAction } from "@/app/actions/logout";
@@ -37,6 +38,15 @@ export default function AdminSidebar({
   accessContext,
 }: AdminSidebarProps) {
   const pathname = usePathname();
+  const [isMobile, setIsMobile] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 767px)");
+    const update = () => setIsMobile(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
+  const drawerHidden = isMobile && !open;
   const navGroups: NavGroup[] = buildAdminNav({ language, bookingOnly, basePath, ctx: accessContext });
 
   const venueInitials = (user.restaurantName ?? "")
@@ -48,11 +58,13 @@ export default function AdminSidebar({
 
   return (
     <aside
+      aria-hidden={drawerHidden || undefined}
+      inert={drawerHidden || undefined}
       className={cn(
-        "admin-sidebar w-72 sm:w-64 flex flex-col shrink-0 text-white",
+        "admin-sidebar w-[min(18rem,85vw)] md:w-64 flex flex-col shrink-0 text-white",
         "fixed inset-y-0 left-0 z-50 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
         "md:static md:translate-x-0",
-        open ? "translate-x-0" : "-translate-x-full"
+        open ? "translate-x-0" : "-translate-x-full pointer-events-none md:pointer-events-auto"
       )}
     >
       <div className="p-6 border-b border-white/10">

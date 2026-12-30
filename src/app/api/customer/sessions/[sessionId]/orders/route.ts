@@ -39,6 +39,12 @@ export async function GET(
       return apiError("This table session has ended.", 410, { requestId });
     }
 
+    // Lightweight status ping used by the customer-side poll — avoids loading
+    // every order and order item on each 20-second check.
+    if (new URL(req.url).searchParams.get("status") === "1") {
+      return NextResponse.json({ ok: true });
+    }
+
     const orders = await prisma.order.findMany({
       where: { tableSessionId: session.id, restaurantId: session.restaurantId },
       include: { orderItems: true },

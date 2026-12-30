@@ -107,6 +107,7 @@ model TableSession {
   tableId            String
   status             TableSessionStatus @default(ACTIVE)
   customerName       String?
+  customerPhone      String?
   applyTax           Boolean            @default(true)
   applyServiceCharge Boolean            @default(true)
   startedAt          DateTime           @default(now())
@@ -240,6 +241,7 @@ model Order {
   customer            BusinessCustomer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
   tableSession        TableSession? @relation(fields: [tableSessionId], references: [id], onDelete: SetNull)
   orderItems          OrderItem[]
+  payments            Payment[]
 
   @@unique([restaurantId, orderNumber])
   @@unique([tableSessionId, clientRequestId])
@@ -664,6 +666,7 @@ model Payment {
   // Exactly one of these is set, matching `type`.
   tableSessionId String?       @unique
   bookingId      String?       @unique
+  orderId        String?       @unique
   amount         Decimal       @db.Decimal(10, 2)
   method         PaymentMethod @default(CASH)
   // Free-form note (used by the demo seed to keep reruns idempotent).
@@ -676,6 +679,7 @@ model Payment {
   restaurant     Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
   tableSession   TableSession? @relation(fields: [tableSessionId], references: [id], onDelete: SetNull)
   booking        Booking?      @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  order          Order?        @relation(fields: [orderId], references: [id], onDelete: SetNull)
 
   @@index([restaurantId, paidAt])
   @@index([restaurantId, type, paidAt])

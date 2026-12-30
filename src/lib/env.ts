@@ -45,6 +45,8 @@ const envSchema = z.object({
   TWILIO_ACCOUNT_SID: z.string().optional(),
   TWILIO_AUTH_TOKEN: z.string().optional(),
   TWILIO_FROM_NUMBER: z.string().optional(),
+  /** Country prefix applied to local 10-digit mobile numbers for SMS delivery. */
+  DEFAULT_PHONE_COUNTRY_CODE: z.string().regex(/^\+?\d{1,4}$/).optional(),
 
   // Reverse-proxy trust and logging
   TRUST_PROXY: booleanString.optional(),

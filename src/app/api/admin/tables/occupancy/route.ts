@@ -32,6 +32,7 @@ export async function GET() {
         select: {
           id: true,
           customerName: true,
+          customerPhone: true,
           startedAt: true,
           _count: { select: { orders: true } },
         },

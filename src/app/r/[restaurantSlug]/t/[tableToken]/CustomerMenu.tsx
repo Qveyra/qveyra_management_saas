@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { formatCurrency } from "@/lib/utils";
 import { t } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
@@ -104,8 +104,11 @@ export default function CustomerMenu({
   bookingRequested = false,
 }: Props) {
   const params = useParams();
+  const router = useRouter();
   const [lang, setLang] = useCustomerLanguage(restaurant.id, restaurant.language ?? "EN");
   const [customerName, setCustomerName] = useState("");
+  const [customerPhone, setCustomerPhone] = useState("");
+  const [startError, setStartError] = useState("");
   const [starting, setStarting] = useState(false);
   const [calling, setCalling] = useState(false);
   const [foodFilter, setFoodFilter] = useState<"ALL" | "VEG" | "NON_VEG">("ALL");
@@ -126,7 +129,7 @@ export default function CustomerMenu({
   const checkSession = useCallback(async () => {
     if (!tableSession) return;
     try {
-      const res = await fetch(`/api/customer/sessions/${tableSession.id}/orders?token=${encodeURIComponent(String(params.tableToken))}`, { cache: "no-store" });
+      const res = await fetch(`/api/customer/sessions/${tableSession.id}/orders?token=${encodeURIComponent(String(params.tableToken))}&status=1`, { cache: "no-store" });
       if (res.status === 404 || res.status === 410) {
         setSessionEnded(true);
       } else if (res.status === 409) {
@@ -229,10 +232,21 @@ export default function CustomerMenu({
 
   const startSession = async () => {
     setStarting(true);
+    setStartError("");
     try {
-      const res = await fetch(`/api/customer/tables/${params.tableToken}/session`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ customerName }) });
-      if (!res.ok) throw new Error();
-      window.location.reload();
+      const res = await fetch(`/api/customer/tables/${params.tableToken}/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ customerName, customerPhone }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(typeof data.error === "string" ? data.error : "Could not start session");
+      }
+      setCart(loadCart((await res.json()).id));
+      router.refresh();
+    } catch (error) {
+      setStartError(error instanceof Error ? error.message : t(lang, "Could not start session", "सेसन सुरु गर्न सकिएन"));
     } finally { setStarting(false); }
   };
   const callForHelp = async () => {
@@ -373,6 +387,23 @@ export default function CustomerMenu({
               placeholder={t(lang, "Your name (optional)", "तपाईंको नाम (ऐच्छिक)")}
               className="w-full rounded-xl border border-border bg-background px-3 py-3 text-sm"
             />
+            <input
+              value={customerPhone}
+              onChange={(e) => setCustomerPhone(e.target.value)}
+              type="tel"
+              inputMode="tel"
+              maxLength={30}
+              placeholder={t(lang, "Mobile number (optional)", "मोबाइल नम्बर (ऐच्छिक)")}
+              className="w-full rounded-xl border border-border bg-background px-3 py-3 text-sm"
+            />
+            <p className="text-[11px] text-muted-foreground">
+              {t(
+                lang,
+                "Regular customer? Add your mobile number so the business recognises you. Both fields are optional here.",
+                "नियमित ग्राहक? व्यवसायले तपाईंलाई चिन्न मोबाइल नम्बर थप्नुहोस्। यी दुवै फिल्ड ऐच्छिक हुन्।"
+              )}
+            </p>
+            {startError && <p className="text-xs text-red-600">{startError}</p>}
             <Button onClick={startSession} disabled={starting} className="w-full h-12 bg-primary text-primary-foreground hover:bg-primary/90 font-bold text-base">
               {starting ? <Loader2 className="animate-spin w-4 h-4" /> : t(lang, "Start ordering", "अर्डर सुरु गर्नुहोस्")}
             </Button>

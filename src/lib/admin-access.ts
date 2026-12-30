@@ -54,7 +54,9 @@ export function canManageMenu(ctx: AdminAccessContext): boolean {
 }
 
 export function canUseQrTables(ctx: AdminAccessContext): boolean {
-  return supportsRestaurantOperations(ctx) && can(ctx.access, "qr_tables");
+  // QR tables are a plan capability, not a restaurant-only one. Every account
+  // type can use table sessions with the features its own plan enables.
+  return can(ctx.access, "qr_tables");
 }
 
 export function canTakeOrders(ctx: AdminAccessContext): boolean {
@@ -100,7 +102,10 @@ export function isAdminRouteAllowed(pathname: string, ctx: AdminAccessContext): 
   if (p === "/admin/service" || p.startsWith("/admin/service/")) return canTakeOrders(ctx);
   if (p === "/admin/bookings" || p.startsWith("/admin/bookings/")) return canBookings(ctx);
   if (p === "/admin/revenue" || p.startsWith("/admin/revenue/")) return canSeeRevenue(ctx);
-  if (p === "/admin/customers" || p.startsWith("/admin/customers/")) return canManageOrders(ctx) || canBookings(ctx);
+  // Customer records + the registered-customer QR are available to every
+  // business. Remote ordering/booking inside that flow still requires the
+  // relevant plan feature on the API.
+  if (p === "/admin/customers" || p.startsWith("/admin/customers/")) return true;
   // Unknown admin page: allow shell to render 404 rather than leaking feature data.
   return true;
 }

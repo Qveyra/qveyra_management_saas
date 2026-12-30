@@ -169,6 +169,7 @@ describe("isSessionCheckoutEligible", () => {
   it("allows fully served or cancelled items and rejected orders", () => {
     expect(isSessionCheckoutEligible([
       { status: "COMPLETED", orderItems: [{ status: "SERVED" }, { status: "CANCELLED" }] },
+      { status: "ACCEPTED", orderItems: [{ status: "SERVED" }, { status: "CANCELLED" }] },
       { status: "REJECTED", orderItems: [{ status: "NEW" }] },
     ])).toBe(true);
   });

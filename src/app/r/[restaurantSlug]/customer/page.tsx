@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { getRestaurantBySlug, getPublicMenu, getBookableServices } from "@/lib/db";
 import { loadOperationalRestaurant, getEffectiveAccess, canOrder, canBook } from "@/lib/plans";
+import { businessDateKey, todayBusinessDate } from "@/lib/business-date";
 import RemoteCustomerClient from "./RemoteCustomerClient";
 
 export const dynamic = "force-dynamic";
@@ -10,9 +11,10 @@ export default async function CustomerCataloguePage({ params }: { params: Promis
   const restaurant = await getRestaurantBySlug(restaurantSlug);
   if (!restaurant || !restaurant.isActive) notFound();
   const op = await loadOperationalRestaurant(restaurant.id);
-  const access = op ? await getEffectiveAccess(op) : null;
-  const orderingEnabled = access ? canOrder(access, restaurant.accountType) : false;
-  const bookingEnabled = access && op ? canBook(access, op.bookingsEnabled) : false;
+  if (!op || !op.isActive) notFound();
+  const access = await getEffectiveAccess(op);
+  const orderingEnabled = canOrder(access, op.accountType);
+  const bookingEnabled = canBook(access, op.bookingsEnabled);
   const categories = await getPublicMenu(restaurant.id);
   const services = bookingEnabled ? await getBookableServices(restaurant.id) : [];
 
@@ -32,6 +34,7 @@ export default async function CustomerCataloguePage({ params }: { params: Promis
       services={JSON.parse(JSON.stringify(services))}
       orderingEnabled={orderingEnabled}
       bookingEnabled={bookingEnabled}
+      today={businessDateKey(todayBusinessDate())}
     />
   );
 }

@@ -1,10 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import crypto from "node:crypto";
-import { prisma } from "@/lib/prisma";
 import { createRemoteOrder } from "@/lib/db";
 import { verifyRemoteCustomer } from "@/lib/remote-customer";
-import { getEffectiveAccess, canOrder } from "@/lib/plans";
+import { getEffectiveAccess, canOrder, loadOperationalRestaurant } from "@/lib/plans";
 import { apiError, handleRouteError, readJson } from "@/lib/api";
 import { clientIp, rateLimitAsync } from "@/lib/rate-limit";
 
@@ -33,24 +32,13 @@ export async function POST(req: Request) {
     const verified = await verifyRemoteCustomer(parsed.data.slug, parsed.data.verificationToken);
     if (!verified) return apiError("Customer verification is invalid or expired.", 401);
 
-    const restaurant = await prisma.restaurant.findUnique({
-      where: { id: verified.restaurantId },
-      select: { plan: true, featureOverrides: true, limitOverrides: true, starNumber: true, accountType: true, isActive: true },
-    });
+    const restaurant = await loadOperationalRestaurant(verified.restaurantId);
     if (!restaurant?.isActive) return apiError("Business is unavailable.", 403);
     const access = await getEffectiveAccess(restaurant);
     if (!canOrder(access, restaurant.accountType)) return apiError("Remote ordering is not available.", 403);
 
-    if (parsed.data.clientRequestId) {
-      const existing = await prisma.order.findFirst({
-        where: { restaurantId: verified.restaurantId, customerId: verified.customer.id, clientRequestId: parsed.data.clientRequestId },
-        select: { id: true, orderNumber: true },
-      });
-      if (existing) return NextResponse.json({ ok: true, duplicate: true, id: existing.id, orderNumber: existing.orderNumber });
-    }
-
     const customerToken = crypto.randomBytes(24).toString("hex");
-    const order = await createRemoteOrder({
+    const { order, duplicate } = await createRemoteOrder({
       restaurantId: verified.restaurantId,
       customerId: verified.customer.id,
       customerToken,
@@ -59,7 +47,10 @@ export async function POST(req: Request) {
       clientRequestId: parsed.data.clientRequestId,
       items: parsed.data.items,
     });
-    return NextResponse.json({ ok: true, id: order.id, orderNumber: order.orderNumber }, { status: 201 });
+    return NextResponse.json(
+      { ok: true, duplicate, id: order.id, orderNumber: order.orderNumber, customerName: verified.customer.name, customerPhone: verified.customer.phone },
+      { status: duplicate ? 200 : 201 }
+    );
   } catch (error) {
     return handleRouteError(error, { route: "POST /api/customer/remote/orders" });
   }

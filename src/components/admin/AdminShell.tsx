@@ -53,7 +53,7 @@ export default function AdminShell({
   }, [sidebarOpen]);
 
   return (
-    <div data-brand-root data-brand={validBrandColor(brandColor)} className="flex h-screen bg-background overflow-hidden">
+    <div data-brand-root data-brand={validBrandColor(brandColor)} className="flex h-dvh bg-background overflow-hidden">
       {sidebarOpen && (
         <div
           className="fixed inset-0 z-40 bg-[rgba(18,18,58,0.45)] md:hidden"

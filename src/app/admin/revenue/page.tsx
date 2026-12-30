@@ -78,9 +78,9 @@ export default async function RevenuePage({
       bg: "bg-[#DCFCE7]",
     },
     {
-      label: t(lang, "Dine-in", "डाइन-इन"),
+      label: t(lang, "Orders", "अर्डर"),
       value: formatCurrency(summary.orderRevenue, currency),
-      hint: t(lang, "Paid table checkouts", "भुक्तानी भएका टेबल"),
+      hint: t(lang, "Paid table & customer QR orders", "भुक्तानी भएका टेबल र ग्राहक QR अर्डर"),
       icon: Receipt,
       color: "text-primary-text",
       bg: "bg-muted",
@@ -114,8 +114,8 @@ export default async function RevenuePage({
           <p className="text-muted-foreground text-sm mt-1">
             {t(
               lang,
-              "Money collected from table checkouts and completed bookings.",
-              "टेबल चेकआउट र सम्पन्न बुकिङबाट संकलित रकम।"
+              "Money collected from table checkouts, customer QR orders and completed bookings.",
+              "टेबल चेकआउट, ग्राहक QR अर्डर र सम्पन्न बुकिङबाट संकलित रकम।"
             )}
           </p>
         </div>
@@ -279,12 +279,12 @@ export default async function RevenuePage({
             <div>
               <p className="font-semibold text-foreground">{t(lang, "Where it came from", "आयको स्रोत")}</p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {t(lang, "Paid table bills vs bookings", "टेबल बिल र बुकिङ")}
+                {t(lang, "Paid order bills vs bookings", "भुक्तानी अर्डर बिल र बुकिङ")}
               </p>
             </div>
             {[
               {
-                label: t(lang, "Dine-in", "डाइन-इन"),
+                label: t(lang, "Orders", "अर्डर"),
                 amount: summary.orderRevenue,
                 className: "bg-primary",
               },
@@ -314,8 +314,8 @@ export default async function RevenuePage({
             <div className="rounded-xl bg-muted/40 border border-border p-3 text-xs text-muted-foreground leading-relaxed">
               {t(
                 lang,
-                "Revenue is recorded when a table is checked out or a booking is marked paid/completed.",
-                "टेबल चेकआउट वा बुकिङ भुक्तानी/सम्पन्न भएपछि आयमा गणना हुन्छ।"
+                "Revenue is recorded when a table is checked out, a customer QR order is marked paid, or a booking is marked paid/completed.",
+                "टेबल चेकआउट, ग्राहक QR अर्डर भुक्तानी वा बुकिङ भुक्तानी/सम्पन्न भएपछि आयमा गणना हुन्छ।"
               )}
             </div>
           </CardContent>
@@ -356,8 +356,8 @@ export default async function RevenuePage({
               <p className="text-xs text-muted-foreground mt-1">
                 {t(
                   lang,
-                  "Checkout a table or mark a booking as paid to see it here.",
-                  "टेबल चेकआउट गर्नुहोस् वा बुकिङ भुक्तानी भयो भनी चिन्ह लगाउनुहोस्।"
+                  "Checkout a table, complete a customer QR order or mark a booking paid to see it here.",
+                  "टेबल चेकआउट, ग्राहक QR अर्डर सम्पन्न वा बुकिङ भुक्तानी भयो भनी चिन्ह लगाउनुहोस्।"
                 )}
               </p>
             </div>
@@ -394,7 +394,9 @@ export default async function RevenuePage({
                               {formatDateTimeShort(payment.paidAt)} ·{" "}
                               {payment.type === "BOOKING"
                                 ? t(lang, "Booking", "बुकिङ")
-                                : t(lang, "Dine-in", "डाइन-इन")}{" "}
+                                : payment.source === "REMOTE_ORDER"
+                                  ? t(lang, "Customer QR", "ग्राहक QR")
+                                  : t(lang, "Table order", "टेबल अर्डर")}{" "}
                               · {methodLabel(payment.method)}
                             </p>
                           </div>

@@ -28,10 +28,14 @@ export interface SessionOrder {
   orderItems: SessionOrderItem[];
 }
 
-/** A session can close only after every accepted order and item is resolved. */
+/**
+ * A session can close only after every accepted order and item is resolved.
+ * Order status tracks intake/acknowledgment (PENDING/ACCEPTED/REJECTED);
+ * completion is derived from every item being SERVED or CANCELLED.
+ */
 export function isSessionCheckoutEligible(orders: Array<{ status: string; orderItems: Array<{ status: string }> }>): boolean {
   return orders.every((order) => order.status === "REJECTED" || (
-    order.status === "COMPLETED" && order.orderItems.every((item) => item.status === "SERVED" || item.status === "CANCELLED")
+    order.status !== "PENDING" && order.orderItems.every((item) => item.status === "SERVED" || item.status === "CANCELLED")
   ));
 }
 

@@ -5,7 +5,10 @@ import { z } from "zod";
 import { enforceAdminApiFeature } from "@/lib/admin-api-guard";
 
 const patchSchema = z.object({
-  isAvailable: z.boolean(),
+  isAvailable: z.boolean().optional(),
+  price: z.coerce.number().positive().optional(),
+}).refine((data) => data.isAvailable !== undefined || data.price !== undefined, {
+  message: "Provide isAvailable or price",
 });
 
 async function getRestaurantId(): Promise<string | null> {
@@ -35,9 +38,18 @@ export async function PATCH(
   const parsed = patchSchema.safeParse(body);
   if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 
-  const updated = await prisma.menuItemVariant.update({
-    where: { id: variantId },
-    data: { isAvailable: parsed.data.isAvailable },
+  const updated = await prisma.$transaction(async (tx) => {
+    const next = await tx.menuItemVariant.update({
+      where: { id: variantId },
+      data: parsed.data,
+    });
+    // Item price mirrors the highest variant price, matching the item form.
+    const all = await tx.menuItemVariant.findMany({ where: { menuItemId: itemId }, select: { price: true } });
+    const maxPrice = all.reduce((max, v) => Math.max(max, Number(v.price)), 0);
+    if (maxPrice > 0) {
+      await tx.menuItem.update({ where: { id: itemId }, data: { price: maxPrice.toFixed(2) } });
+    }
+    return next;
   });
   return NextResponse.json(updated);
 }

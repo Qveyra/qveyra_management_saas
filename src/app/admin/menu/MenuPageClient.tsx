@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { formatCurrency } from "@/lib/utils";
+import { cn, formatCurrency } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useToast } from "@/components/ui/toast";
 import { Pencil, Trash2, Flame, StickyNote, ChevronDown, ChevronRight, GripVertical, Power, QrCode, ExternalLink, Send, CalendarCheck, Loader2, Search } from "lucide-react";
 import ServiceThumb from "@/components/admin/ServiceThumb";
+import PriceEditor from "@/components/admin/PriceEditor";
 import { minutesLabel, typeLabel } from "@/app/admin/bookings/services/service-utils";
 import { t } from "@/lib/i18n";
 
@@ -304,29 +305,40 @@ export default function MenuPageClient({
     setGhostPos(null);
   };
 
-  // ─── Availability ─────────────────────────────────────────────────────────
+  // ─── Availability & quick price editing ───────────────────────────────────
+  // Availability/price changes update local state immediately and never trigger
+  // router.refresh(): a full server-component round trip on every tap was the
+  // main cause of lag on the catalogue page.
 
-  const toggleAvailability = async (itemId: string, current: boolean) => {
-    const next = !current;
-    setCats((prev) =>
-      prev.map((c) => ({
-        ...c,
-        menuItems: c.menuItems.map((i) => (i.id === itemId ? { ...i, isAvailable: next } : i)),
-      }))
-    );
-    const res = await fetch(`/api/admin/menu/items/${itemId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isAvailable: next }),
-    });
-    if (res.ok) {
-      toast({ title: next ? "Item marked available" : "Item marked unavailable", variant: "success" });
-      startTransition(() => router.refresh());
+  const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const busyRef = useRef<Set<string>>(new Set());
+
+  const runExclusive = async (key: string, work: () => Promise<void>) => {
+    if (busyRef.current.has(key)) return;
+    busyRef.current.add(key);
+    setBusy((prev) => ({ ...prev, [key]: true }));
+    try {
+      await work();
+    } finally {
+      busyRef.current.delete(key);
+      setBusy((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
     }
   };
 
-  const toggleVariantAvailability = async (itemId: string, variantId: string, current: boolean) => {
-    const next = !current;
+  const patchLocalItem = (itemId: string, patch: Partial<MenuItem>) => {
+    setCats((prev) =>
+      prev.map((c) => ({
+        ...c,
+        menuItems: c.menuItems.map((i) => (i.id === itemId ? { ...i, ...patch } : i)),
+      }))
+    );
+  };
+
+  const patchLocalVariant = (itemId: string, variantId: string, patch: Partial<Variant>) => {
     setCats((prev) =>
       prev.map((c) => ({
         ...c,
@@ -334,25 +346,114 @@ export default function MenuPageClient({
           i.id === itemId
             ? {
                 ...i,
-                variants: i.variants?.map((v) =>
-                  v.id === variantId ? { ...v, isAvailable: next } : v
-                ),
+                variants: i.variants?.map((v) => (v.id === variantId ? { ...v, ...patch } : v)),
               }
             : i
         ),
       }))
     );
-    const res = await fetch(`/api/admin/menu/items/${itemId}/variants/${variantId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isAvailable: next }),
+  };
+
+  const parsePrice = (raw: string | undefined, min: number): number | null => {
+    const trimmed = raw?.trim() ?? "";
+    if (!trimmed) return null;
+    const value = Number(trimmed);
+    return Number.isFinite(value) && value >= min ? value : null;
+  };
+
+  const toggleAvailability = async (itemId: string, current: boolean) => {
+    const next = !current;
+    await runExclusive(`toggle:item:${itemId}`, async () => {
+      patchLocalItem(itemId, { isAvailable: next });
+      try {
+        const res = await fetch(`/api/admin/menu/items/${itemId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ isAvailable: next }),
+        });
+        if (!res.ok) throw new Error();
+        toast({ title: next ? "Item marked available" : "Item marked unavailable", variant: "success" });
+      } catch {
+        patchLocalItem(itemId, { isAvailable: current });
+        toast({ title: "Error", description: "Could not update item availability.", variant: "destructive" });
+      }
     });
-    if (res.ok) {
-      toast({ title: next ? "Variant marked available" : "Variant marked unavailable", variant: "success" });
-      startTransition(() => router.refresh());
-    } else {
-      toast({ title: "Error", variant: "destructive", description: "Could not update variant." });
+  };
+
+  const saveItemPrice = async (item: MenuItem, raw: string) => {
+    const key = `price:item:${item.id}`;
+    const price = parsePrice(raw, 0);
+    if (price === null) {
+      toast({ title: "Enter a valid price", variant: "destructive" });
+      return;
     }
+    await runExclusive(key, async () => {
+      const previous = item.price;
+      patchLocalItem(item.id, { price: price.toFixed(2) });
+      try {
+        const res = await fetch(`/api/admin/menu/items/${item.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ price }),
+        });
+        if (!res.ok) throw new Error();
+        toast({ title: "Price updated", description: item.name, variant: "success" });
+      } catch {
+        patchLocalItem(item.id, { price: previous });
+        toast({ title: "Could not update price", variant: "destructive" });
+      }
+    });
+  };
+
+  const toggleVariantAvailability = async (itemId: string, variantId: string, current: boolean) => {
+    const next = !current;
+    await runExclusive(`toggle:variant:${variantId}`, async () => {
+      patchLocalVariant(itemId, variantId, { isAvailable: next });
+      try {
+        const res = await fetch(`/api/admin/menu/items/${itemId}/variants/${variantId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ isAvailable: next }),
+        });
+        if (!res.ok) throw new Error();
+        toast({ title: next ? "Variant marked available" : "Variant marked unavailable", variant: "success" });
+      } catch {
+        patchLocalVariant(itemId, variantId, { isAvailable: current });
+        toast({ title: "Error", description: "Could not update variant.", variant: "destructive" });
+      }
+    });
+  };
+
+  const saveVariantPrice = async (item: MenuItem, variant: Variant, raw: string) => {
+    const key = `price:variant:${variant.id}`;
+    const price = parsePrice(raw, 0.01);
+    if (price === null) {
+      toast({ title: "Enter a valid price", variant: "destructive" });
+      return;
+    }
+    await runExclusive(key, async () => {
+      const previousVariant = variant.price;
+      const previousItem = item.price;
+      const nextItemPrice = Math.max(
+        price,
+        ...(item.variants ?? []).filter((candidate) => candidate.id !== variant.id).map((candidate) => Number(candidate.price))
+      );
+      patchLocalVariant(item.id, variant.id, { price: price.toFixed(2) });
+      patchLocalItem(item.id, { price: nextItemPrice.toFixed(2) });
+      try {
+        const res = await fetch(`/api/admin/menu/items/${item.id}/variants/${variant.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ price }),
+        });
+        if (!res.ok) throw new Error();
+        toast({ title: "Price updated", description: variant.name, variant: "success" });
+      } catch {
+        patchLocalVariant(item.id, variant.id, { price: previousVariant });
+        patchLocalItem(item.id, { price: previousItem });
+        toast({ title: "Could not update price", variant: "destructive" });
+      }
+    });
   };
 
   const draftItems = cats.flatMap((c) => c.menuItems.filter((i) => i.isDraft));
@@ -407,22 +508,49 @@ export default function MenuPageClient({
 
   const toggleServiceAvailability = async (service: BookableService) => {
     const next = !service.isActive;
-    setServices((prev) => prev.map((s) => (s.id === service.id ? { ...s, isActive: next } : s)));
-    const res = await fetch(`/api/admin/booking-services/${service.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isActive: next }),
+    await runExclusive(`toggle:service:${service.id}`, async () => {
+      setServices((prev) => prev.map((s) => (s.id === service.id ? { ...s, isActive: next } : s)));
+      try {
+        const res = await fetch(`/api/admin/booking-services/${service.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ isActive: next }),
+        });
+        if (!res.ok) throw new Error();
+        toast({
+          title: next ? "Service visible to customers" : "Service hidden from customers",
+          variant: "success",
+        });
+      } catch {
+        setServices((prev) => prev.map((s) => (s.id === service.id ? { ...s, isActive: service.isActive } : s)));
+        toast({ title: "Error", variant: "destructive", description: "Could not update service." });
+      }
     });
-    if (res.ok) {
-      toast({
-        title: next ? "Service visible to customers" : "Service hidden from customers",
-        variant: "success",
-      });
-      startTransition(() => router.refresh());
-    } else {
-      setServices((prev) => prev.map((s) => (s.id === service.id ? { ...s, isActive: service.isActive } : s)));
-      toast({ title: "Error", variant: "destructive", description: "Could not update service." });
+  };
+
+  const saveServicePrice = async (service: BookableService, raw: string) => {
+    const key = `price:service:${service.id}`;
+    const price = parsePrice(raw, 0);
+    if (price === null) {
+      toast({ title: "Enter a valid price", variant: "destructive" });
+      return;
     }
+    await runExclusive(key, async () => {
+      const previous = service.price;
+      setServices((prev) => prev.map((s) => (s.id === service.id ? { ...s, price: price.toFixed(2) } : s)));
+      try {
+        const res = await fetch(`/api/admin/booking-services/${service.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ price }),
+        });
+        if (!res.ok) throw new Error();
+        toast({ title: "Price updated", description: service.name, variant: "success" });
+      } catch {
+        setServices((prev) => prev.map((s) => (s.id === service.id ? { ...s, price: previous } : s)));
+        toast({ title: "Could not update price", variant: "destructive" });
+      }
+    });
   };
 
   const deleteService = async (service: BookableService) => {
@@ -704,9 +832,15 @@ export default function MenuPageClient({
           categories={cats}
           bookableServices={bookingsEnabled ? services : []}
           currency={currency}
+          language={language}
+          search={normalizedSearch}
+          busy={busy}
           onToggleItem={toggleAvailability}
+          onSaveItemPrice={saveItemPrice}
           onToggleVariant={toggleVariantAvailability}
+          onSaveVariantPrice={saveVariantPrice}
           onToggleService={toggleServiceAvailability}
+          onSaveServicePrice={saveServicePrice}
         />
       ) : (
         <div className="space-y-4">
@@ -1121,113 +1255,209 @@ interface AvailabilityViewProps {
   categories: Category[];
   bookableServices: BookableService[];
   currency: string;
+  language?: string;
+  search: string;
+  busy: Record<string, boolean>;
   onToggleItem: (itemId: string, current: boolean) => void;
+  onSaveItemPrice: (item: MenuItem, rawPrice: string) => void;
   onToggleVariant: (itemId: string, variantId: string, current: boolean) => void;
+  onSaveVariantPrice: (item: MenuItem, variant: Variant, rawPrice: string) => void;
   onToggleService: (service: BookableService) => void;
+  onSaveServicePrice: (service: BookableService, rawPrice: string) => void;
 }
 
+function StatePill({ available }: { available: boolean }) {
+  return (
+    <span
+      className={cn(
+        "shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold",
+        available
+          ? "bg-[#DCFCE7] text-[#166534] dark:bg-[#0F3320] dark:text-[#4ADE80]"
+          : "bg-muted text-muted-foreground"
+      )}
+    >
+      {available ? "On" : "Off"}
+    </span>
+  );
+}
+
+/** One fast, touch-friendly screen for toggling availability and editing prices. */
 function AvailabilityView({
   categories,
   bookableServices,
   currency,
+  language,
+  search,
+  busy,
   onToggleItem,
+  onSaveItemPrice,
   onToggleVariant,
+  onSaveVariantPrice,
   onToggleService,
+  onSaveServicePrice,
 }: AvailabilityViewProps) {
+  const q = search.trim().toLowerCase();
+  const matches = (value: string | null | undefined) => !q || (value ?? "").toLowerCase().includes(q);
+
+  const visibleServices = bookableServices.filter((s) => matches(s.name));
+  const visibleCategories = categories
+    .map((category) => {
+      if (matches(category.name)) return category;
+      if (!q) return category;
+      const menuItems = category.menuItems
+        .map((item) => {
+          if (matches(item.name)) return item;
+          const variants = item.variants?.filter((v) => matches(v.name));
+          return variants?.length ? { ...item, variants } : null;
+        })
+        .filter((item): item is MenuItem => item !== null);
+      return { ...category, menuItems };
+    })
+    .filter((category) => category.menuItems.length > 0);
+
   return (
-    <div className="space-y-6">
-      {bookableServices.length > 0 && (
+    <div className="space-y-5">
+      {visibleServices.length > 0 && (
         <Card className="overflow-hidden border-primary/20">
-          <CardHeader className="py-3 px-5 bg-muted/40">
+          <CardHeader className="py-3 px-4 sm:px-5 bg-muted/40">
             <CardTitle className="text-sm font-semibold text-foreground flex items-center gap-2">
               <CalendarCheck className="w-4 h-4 text-primary-text" />
               Bookable Services
               <span className="ml-1 text-xs font-normal text-muted-foreground">
-                {bookableServices.length} service{bookableServices.length === 1 ? "" : "s"}
+                {visibleServices.length} service{visibleServices.length === 1 ? "" : "s"}
               </span>
             </CardTitle>
           </CardHeader>
           <CardContent className="p-0 divide-y">
-            {bookableServices.map((service) => (
-              <div key={service.id} className="px-5 py-3 flex items-center gap-3">
-                <p className="flex-1 min-w-0">
-                  <span className="text-sm font-medium text-foreground">{service.name}</span>
-                  <span className="ml-2 text-xs text-muted-foreground">{formatCurrency(Number(service.price), currency)}</span>
-                </p>
-                <Switch
-                  checked={service.isActive}
-                  onCheckedChange={() => onToggleService(service)}
-                  aria-label={`Toggle ${service.name}`}
-                />
-              </div>
-            ))}
+            {visibleServices.map((service) => {
+              const toggleKey = `toggle:service:${service.id}`;
+              const priceKey = `price:service:${service.id}`;
+              return (
+                <div
+                  key={service.id}
+                  className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-3 sm:px-5"
+                >
+                  <div className="flex min-w-0 items-center gap-2 sm:flex-1">
+                    <p className="text-sm font-medium text-foreground truncate">{service.name}</p>
+                    <StatePill available={service.isActive} />
+                  </div>
+                  <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
+                    <PriceEditor
+                      label={`${t(language, "Price", "मूल्य")} - ${service.name}`}
+                      value={String(Number(service.price))}
+                      currency={currency}
+                      busy={Boolean(busy[priceKey])}
+                      onSave={(raw) => onSaveServicePrice(service, raw)}
+                      className="flex-1 sm:w-auto sm:flex-none"
+                    />
+                    <Switch
+                      checked={service.isActive}
+                      disabled={Boolean(busy[toggleKey])}
+                      onCheckedChange={() => onToggleService(service)}
+                      aria-label={`Toggle ${service.name}`}
+                    />
+                  </div>
+                </div>
+              );
+            })}
           </CardContent>
         </Card>
       )}
-      {categories.length === 0 && bookableServices.length === 0 ? (
+
+      {visibleCategories.length === 0 && visibleServices.length === 0 ? (
         <Card className="border-dashed">
-          <CardContent className="py-12 text-center text-muted-foreground">
-            No categories yet.
+          <CardContent className="py-10 text-center text-sm text-muted-foreground">
+            {q ? "No items, variants, or services match your search." : "No categories yet."}
           </CardContent>
         </Card>
       ) : (
-        categories.map((category) => (
+        visibleCategories.map((category) => (
           <Card key={category.id} className="overflow-hidden">
-            <CardHeader className="py-3 px-5 bg-muted/40/80">
+            <CardHeader className="py-3 px-4 sm:px-5 bg-muted/40/80">
               <CardTitle className="text-sm font-semibold text-foreground">
                 {category.name}
                 <span className="ml-2 text-xs font-normal text-muted-foreground">
-                  {category.menuItems.length} items
+                  {category.menuItems.length} item{category.menuItems.length === 1 ? "" : "s"} ·{" "}
+                  {category.menuItems.filter((i) => i.isAvailable).length} on
                 </span>
               </CardTitle>
             </CardHeader>
-            <CardContent className="p-0">
-              {category.menuItems.length === 0 ? (
-                <p className="py-6 text-center text-muted-foreground text-sm">No items.</p>
-              ) : (
-                <div className="divide-y">
-                  {category.menuItems.map((item) => (
-                    <div key={item.id} className="px-5 py-3">
-                      <div className="flex items-center gap-3">
-                        <p className="flex-1 min-w-0">
-                          <span className="text-sm font-medium text-foreground">{item.name}</span>
+            <CardContent className="p-0 divide-y">
+              {category.menuItems.map((item) => {
+                const toggleKey = `toggle:item:${item.id}`;
+                const priceKey = `price:item:${item.id}`;
+                return (
+                  <div key={item.id} className="px-4 py-3 sm:px-5">
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+                      <div className="flex min-w-0 items-center gap-2 sm:flex-1">
+                        <p className="text-sm font-medium text-foreground truncate">
+                          {item.name}
                           {item.isDraft && <Badge className="ml-2" variant="warning">Draft</Badge>}
-                          <span className="ml-2 text-xs text-muted-foreground">
-                            {item.priceOnRequest ? "Price on request" : formatCurrency(item.price)}
-                          </span>
                         </p>
+                        <StatePill available={item.isAvailable} />
+                      </div>
+                      <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
+                        {item.priceOnRequest ? (
+                          <span className="text-xs text-muted-foreground">{t(language, "Price on request", "मूल्य सोध्नुहोस्")}</span>
+                        ) : (
+                          <PriceEditor
+                            label={`Price - ${item.name}`}
+                            value={String(Number(item.price))}
+                            currency={currency}
+                            busy={Boolean(busy[priceKey])}
+                            onSave={(raw) => onSaveItemPrice(item, raw)}
+                            className="flex-1 sm:w-auto sm:flex-none"
+                          />
+                        )}
                         <Switch
                           checked={item.isAvailable}
+                          disabled={Boolean(busy[toggleKey])}
                           onCheckedChange={() => onToggleItem(item.id, item.isAvailable)}
                           aria-label={`Toggle ${item.name}`}
                         />
                       </div>
-
-                      {item.variants && item.variants.length > 0 && (
-                        <div className="mt-2 ml-4 space-y-1.5 border-l-2 border-border pl-4">
-                          {item.variants.map((variant) => (
-                            <div key={variant.id} className="flex items-center gap-3">
-                              <p className="flex-1 min-w-0">
-                                <span className="text-sm text-foreground">{variant.name}</span>
-                                <span className="ml-2 text-xs text-muted-foreground">
-                                  {formatCurrency(variant.price)}
-                                </span>
-                              </p>
-                              <Switch
-                                checked={variant.isAvailable}
-                                onCheckedChange={() =>
-                                  onToggleVariant(item.id, variant.id, variant.isAvailable)
-                                }
-                                aria-label={`Toggle ${item.name} - ${variant.name}`}
-                              />
-                            </div>
-                          ))}
-                        </div>
-                      )}
                     </div>
-                  ))}
-                </div>
-              )}
+
+                    {item.variants && item.variants.length > 0 && (
+                      <div className="mt-2 ml-2 space-y-1.5 border-l-2 border-border pl-3 sm:ml-4 sm:pl-4">
+                        {item.variants.map((variant) => {
+                          const vToggleKey = `toggle:variant:${variant.id}`;
+                          const vPriceKey = `price:variant:${variant.id}`;
+                          return (
+                            <div
+                              key={variant.id}
+                              className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3"
+                            >
+                              <div className="flex min-w-0 items-center gap-2 sm:flex-1">
+                                <p className="text-sm text-foreground truncate">{variant.name}</p>
+                                <StatePill available={variant.isAvailable} />
+                              </div>
+                              <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
+                                <PriceEditor
+                                  label={`Price - ${item.name} ${variant.name}`}
+                                  value={String(Number(variant.price))}
+                                  currency={currency}
+                                  busy={Boolean(busy[vPriceKey])}
+                                  onSave={(raw) => onSaveVariantPrice(item, variant, raw)}
+                                  className="flex-1 sm:w-auto sm:flex-none"
+                                />
+                                <Switch
+                                  checked={variant.isAvailable}
+                                  disabled={Boolean(busy[vToggleKey])}
+                                  onCheckedChange={() =>
+                                    onToggleVariant(item.id, variant.id, variant.isAvailable)
+                                  }
+                                  aria-label={`Toggle ${item.name} - ${variant.name}`}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </CardContent>
           </Card>
         ))

@@ -4,22 +4,19 @@ import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { apiError, handleRouteError, readJson } from "@/lib/api";
 import { clientIp, rateLimitAsync } from "@/lib/rate-limit";
+import { hasValidPhoneLength, normalizePhone, toDialablePhone } from "@/lib/phone";
+import { hashCustomerSecret } from "@/lib/customer-otp";
+import { isRestaurantOperational } from "@/lib/plans";
+import {
+  findRegisteredCustomer,
+  isOtpDeliveryConfigured,
+  issueCustomerVerification,
+} from "@/lib/customer-identity";
 
 const requestSchema = z.object({
   slug: z.string().trim().min(1).max(160),
   phone: z.string().trim().min(7).max(30),
 });
-
-function normalizePhone(value: string) {
-  const trimmed = value.trim();
-  const digits = trimmed.replace(/\D/g, "");
-  return `${trimmed.startsWith("+") ? "+" : ""}${digits}`;
-}
-
-function hashSecret(value: string) {
-  const secret = process.env.AUTH_SECRET ?? process.env.NEXTAUTH_SECRET ?? "development-customer-verification";
-  return crypto.createHmac("sha256", secret).update(value).digest("hex");
-}
 
 async function sendTwilioOtp(phone: string, code: string) {
   const sid = process.env.TWILIO_ACCOUNT_SID;
@@ -40,47 +37,94 @@ async function sendTwilioOtp(phone: string, code: string) {
 
 export async function POST(req: Request) {
   try {
-    if (!(await rateLimitAsync(`customer-otp-request:${clientIp(req)}`, 5, 10 * 60_000))) {
+    if (!(await rateLimitAsync(`customer-otp-request:${clientIp(req)}`, 12, 10 * 60_000))) {
       return apiError("Too many verification attempts. Try again later.", 429);
     }
     const parsed = await readJson(req, requestSchema);
     if (!parsed.ok) return parsed.response;
     const phone = normalizePhone(parsed.data.phone);
-    if (phone.replace(/\D/g, "").length < 7) {
+    if (!hasValidPhoneLength(phone)) {
       return apiError("Enter a valid mobile number.", 400);
     }
 
     const restaurant = await prisma.restaurant.findFirst({
-      where: { slug: parsed.data.slug, isActive: true },
-      select: { id: true },
+      where: { slug: parsed.data.slug },
+      select: {
+        id: true,
+        name: true,
+        isActive: true,
+        subscriptionStatus: true,
+        subscriptionExpiresAt: true,
+        neverExpires: true,
+        autoOff: true,
+      },
     });
-    if (!restaurant) return apiError("Business is unavailable.", 404);
+    if (!restaurant || !isRestaurantOperational(restaurant)) return apiError("Business is unavailable.", 404);
 
-    const customer = await prisma.businessCustomer.findFirst({
-      where: { restaurantId: restaurant.id, phone, isActive: true },
-      select: { id: true },
-    });
+    if (!(await rateLimitAsync(`customer-otp-phone:${restaurant.id}:${phone}`, 5, 10 * 60_000))) {
+      return apiError("Too many verification attempts for this number. Try again later.", 429);
+    }
+
+    // Resolve the registered customer by digits, allowing local numbers to
+    // match the same number registered with a country prefix.
+    const customer = await findRegisteredCustomer(restaurant.id, phone);
+
+    // No SMS provider configured: verify by registered-number lookup so the
+    // customer QR works out of the box. The owner controls who is registered.
+    if (!isOtpDeliveryConfigured()) {
+      if (!customer) {
+        return NextResponse.json({
+          ok: true,
+          mode: "lookup",
+          registered: false,
+          message: "That mobile number is not registered with this business yet.",
+        });
+      }
+      const issued = await issueCustomerVerification({
+        restaurantId: restaurant.id,
+        customerId: customer.id,
+        phone,
+      });
+      return NextResponse.json({
+        ok: true,
+        mode: "lookup",
+        registered: true,
+        verificationToken: issued.token,
+        customerName: customer.name,
+        customerPhone: customer.phone,
+        customerAddress: customer.address,
+        expiresAt: issued.expiresAt.toISOString(),
+      });
+    }
+
+    const now = new Date();
     const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, "0");
+    // Invalidate older codes for this number so a stale challenge can never be
+    // used to bypass the 5-attempt limit on the newest code.
+    await prisma.customerVerification.updateMany({
+      where: { restaurantId: restaurant.id, phone, codeExpiresAt: { gt: now } },
+      data: { codeExpiresAt: now },
+    });
     await prisma.customerVerification.create({
       data: {
         restaurantId: restaurant.id,
         phone,
-        codeHash: hashSecret(code),
-        codeExpiresAt: new Date(Date.now() + 10 * 60_000),
+        codeHash: hashCustomerSecret(code),
+        codeExpiresAt: new Date(now.getTime() + 10 * 60_000),
         attempts: 0,
       },
     });
 
     if (customer) {
-      const delivered = await sendTwilioOtp(phone, code);
+      const delivered = await sendTwilioOtp(toDialablePhone(customer.phone), code);
       if (!delivered && process.env.NODE_ENV !== "production") {
-        return NextResponse.json({ ok: true, delivery: "development", developmentCode: code });
+        return NextResponse.json({ ok: true, mode: "otp", delivery: "development", developmentCode: code });
       }
       if (!delivered) return apiError("Verification delivery is unavailable.", 503);
     }
 
     // Deliberately identical for registered, inactive, and unknown numbers.
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, mode: "otp" });
   } catch (error) {
     return handleRouteError(error, { route: "POST /api/customer/identity/request" });
   }

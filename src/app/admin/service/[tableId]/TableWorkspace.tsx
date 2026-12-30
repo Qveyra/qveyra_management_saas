@@ -5,14 +5,15 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { t } from "@/lib/i18n";
 import { formatDateTimeShort } from "@/lib/utils";
-import { computeBill, flattenSessionOrders } from "@/lib/session-math";
+import { computeBill, flattenSessionOrders, isSessionCheckoutEligible } from "@/lib/session-math";
 import type { BillConfig, SessionOrder } from "@/lib/session-math";
 import ItemActions from "@/components/admin/ItemActions";
 import AddFoodModal from "@/components/admin/AddFoodModal";
 import BillModal from "@/components/admin/BillModal";
 import TransferTableModal from "@/components/admin/TransferTableModal";
 import { Badge } from "@/components/ui/badge";
-import { ArrowRightLeft, ChefHat, ChevronLeft, Loader2, Plus, Receipt, User } from "lucide-react";
+import { ArrowRightLeft, ChefHat, ChevronLeft, Loader2, Plus, Receipt, User, UserPlus, X } from "lucide-react";
+import { useToast } from "@/components/ui/toast";
 
 interface WorkspaceTable {
   id: string;
@@ -22,6 +23,7 @@ interface WorkspaceTable {
 interface SessionMeta {
   id: string;
   customerName: string | null;
+  customerPhone?: string | null;
   status: string;
   applyTax: boolean;
   applyServiceCharge: boolean;
@@ -90,11 +92,13 @@ export default function TableWorkspace({
   serviceChargeRate,
 }: Props) {
   const router = useRouter();
+  const { toast } = useToast();
   const [sessionMeta, setSessionMeta] = useState<SessionMeta | null>(() =>
     initialSession
       ? {
           id: initialSession.id,
           customerName: initialSession.customerName,
+          customerPhone: initialSession.customerPhone ?? null,
           status: initialSession.status,
           applyTax: initialSession.applyTax,
           applyServiceCharge: initialSession.applyServiceCharge,
@@ -107,6 +111,10 @@ export default function TableWorkspace({
   const [billOpen, setBillOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [pollFailed, setPollFailed] = useState(false);
+  const [editingContact, setEditingContact] = useState(false);
+  const [contactName, setContactName] = useState("");
+  const [contactPhone, setContactPhone] = useState("");
+  const [savingContact, setSavingContact] = useState(false);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const loadSession = useCallback(async () => {
@@ -128,6 +136,7 @@ export default function TableWorkspace({
       setSessionMeta({
         id: data.id,
         customerName: data.customerName,
+        customerPhone: data.customerPhone ?? null,
         status: data.status,
         applyTax: data.applyTax,
         applyServiceCharge: data.applyServiceCharge,
@@ -143,7 +152,9 @@ export default function TableWorkspace({
   useEffect(() => {
     if (!sessionMeta) return;
     const initial = setTimeout(loadSession, 0);
-    pollRef.current = setInterval(loadSession, 3000);
+    pollRef.current = setInterval(() => {
+      if (document.visibilityState === "visible") void loadSession();
+    }, 8000);
     return () => {
       clearTimeout(initial);
       if (pollRef.current) clearInterval(pollRef.current);
@@ -199,12 +210,56 @@ export default function TableWorkspace({
     setSessionMeta({
       id: sessionId,
       customerName: null,
+      customerPhone: null,
       status: "ACTIVE",
       applyTax: true,
       applyServiceCharge: true,
     });
     setTransfers([]);
     setTimeout(loadSession, 0);
+  };
+
+  const openContactEditor = () => {
+    setContactName(sessionMeta?.customerName ?? "");
+    setContactPhone(sessionMeta?.customerPhone ?? "");
+    setEditingContact(true);
+  };
+
+  const saveContact = async () => {
+    if (!sessionMeta || savingContact) return;
+    setSavingContact(true);
+    try {
+      const res = await fetch(`/api/admin/sessions/${sessionMeta.id}/contact`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ customerName: contactName, customerPhone: contactPhone }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(typeof data.error === "string" ? data.error : "Could not save customer");
+      setSessionMeta((prev) =>
+        prev
+          ? {
+              ...prev,
+              customerName: data.customerName ?? null,
+              customerPhone: data.customerPhone ?? null,
+            }
+          : prev
+      );
+      setEditingContact(false);
+      toast({
+        title: data.registered ? "Saved and linked to registered customer" : "Customer details saved",
+        variant: "success",
+      });
+      void loadSession();
+    } catch (error) {
+      toast({
+        title: "Could not save customer",
+        description: error instanceof Error ? error.message : undefined,
+        variant: "destructive",
+      });
+    } finally {
+      setSavingContact(false);
+    }
   };
 
   return (
@@ -235,10 +290,23 @@ export default function TableWorkspace({
                     </Badge>
                   )}
                 </div>
-                {sessionMeta?.customerName && (
+                {(sessionMeta?.customerName || sessionMeta?.customerPhone) && (
                   <p className="text-xs text-muted-foreground flex items-center gap-1 truncate">
-                    <User className="w-3 h-3" /> {sessionMeta.customerName}
+                    <User className="w-3 h-3" /> {sessionMeta.customerName || t(lang, "Guest", "पाहुना")}
+                    {sessionMeta.customerPhone && ` · ${sessionMeta.customerPhone}`}
                   </p>
+                )}
+                {sessionMeta && !isClosed && (
+                  <button
+                    type="button"
+                    onClick={openContactEditor}
+                    className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-primary-text hover:underline"
+                  >
+                    <UserPlus className="w-3 h-3" />
+                    {sessionMeta.customerName || sessionMeta.customerPhone
+                      ? t(lang, "Edit customer details", "ग्राहक विवरण सम्पादन")
+                      : t(lang, "Add customer name / number (optional)", "ग्राहकको नाम / नम्बर थप्नुहोस् (ऐच्छिक)")}
+                  </button>
                 )}
               </div>
             </div>
@@ -275,6 +343,56 @@ export default function TableWorkspace({
       </div>
 
       <div className="max-w-3xl mx-auto px-4 py-5 space-y-6">
+        {editingContact && sessionMeta && (
+          <div className="bg-card rounded-2xl border border-primary/30 p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-sm font-semibold text-foreground">
+                {t(lang, "Customer details (optional)", "ग्राहक विवरण (ऐच्छिक)")}
+              </p>
+              <button
+                type="button"
+                onClick={() => setEditingContact(false)}
+                aria-label={t(lang, "Close", "बन्द")}
+                className="w-8 h-8 rounded-full border border-border flex items-center justify-center text-muted-foreground"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid sm:grid-cols-2 gap-2">
+              <input
+                value={contactName}
+                onChange={(e) => setContactName(e.target.value)}
+                maxLength={80}
+                placeholder={t(lang, "Customer name (optional)", "ग्राहकको नाम (ऐच्छिक)")}
+                className="h-10 w-full rounded-xl border border-border bg-background px-3 text-sm"
+              />
+              <input
+                value={contactPhone}
+                onChange={(e) => setContactPhone(e.target.value)}
+                type="tel"
+                inputMode="tel"
+                maxLength={30}
+                placeholder={t(lang, "Mobile number (optional)", "मोबाइल नम्बर (ऐच्छिक)")}
+                className="h-10 w-full rounded-xl border border-border bg-background px-3 text-sm"
+              />
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {t(
+                lang,
+                "If the number matches a registered customer, this session and its orders are linked to their customer record.",
+                "नम्बर दर्ता भएको ग्राहकसँग मिलेमा यो सेसन र अर्डर उनको ग्राहक रेकर्डसँग जोडिन्छ।"
+              )}
+            </p>
+            <button
+              type="button"
+              onClick={() => void saveContact()}
+              disabled={savingContact}
+              className="h-10 px-4 rounded-xl bg-primary text-primary-foreground text-sm font-semibold disabled:opacity-50"
+            >
+              {savingContact ? t(lang, "Saving…", "सुरक्षित हुँदै…") : t(lang, "Save customer", "ग्राहक सुरक्षित गर्नुहोस्")}
+            </button>
+          </div>
+        )}
         {pollFailed && (
           <div className="bg-red-50 border border-[#FECACA] text-[#DC2626] text-xs rounded-xl px-3 py-2">
             Connection lost — retrying…
@@ -414,7 +532,7 @@ export default function TableWorkspace({
           tableNumber={table.tableNumber}
           isClosed={isClosed}
           ordersCount={orders.length}
-          unfinishedOrders={orders.filter((order) => order.status !== "COMPLETED" && order.status !== "REJECTED").length}
+          unfinishedOrders={isSessionCheckoutEligible(orders) ? 0 : 1}
           bill={bill}
           currency={currency}
           lang={lang}

@@ -143,8 +143,10 @@ export async function PATCH(
   // founding status. The plan stays whatever the Super Admin chose.
   if (data.starNumber !== undefined && data.starNumber !== null) {
     update.subscriptionStatus = "ACTIVE";
-    if (!data.neverExpires && restaurant.neverExpires) update.neverExpires = true;
-    if (!update.subscriptionExpiresAt) update.subscriptionExpiresAt = null;
+    // A Star customer's subscription stays active and never expires unless the
+    // same request explicitly overrides the expiry fields.
+    if (data.neverExpires === undefined) update.neverExpires = true;
+    if (data.subscriptionExpiresAt === undefined) update.subscriptionExpiresAt = null;
     if (!update.subscriptionStart) update.subscriptionStart = new Date();
   }
 

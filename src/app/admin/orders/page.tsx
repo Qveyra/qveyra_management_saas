@@ -10,11 +10,11 @@ export const dynamic = "force-dynamic";
 export default async function OrdersPage({
   searchParams,
 }: {
-  searchParams: Promise<{ session?: string }>;
+  searchParams: Promise<{ session?: string; orderId?: string }>;
 }) {
   const user = await requireRestaurantAdmin();
   await requireAdminPageAccess(user.restaurantId!, "/admin/orders");
-  const { session } = await searchParams;
+  const { session, orderId } = await searchParams;
   const [sessions, restaurant, remoteOrders] = await Promise.all([
     getAdminSessionOverview(user.restaurantId!),
     getRestaurantById(user.restaurantId!),
@@ -36,6 +36,7 @@ export default async function OrdersPage({
         remoteOrders={JSON.parse(JSON.stringify(remoteOrders))}
         restaurant={restaurant ? JSON.parse(JSON.stringify(restaurant)) : undefined}
         focusSessionId={session ?? undefined}
+        focusOrderId={orderId ?? undefined}
       />
     </div>
   );

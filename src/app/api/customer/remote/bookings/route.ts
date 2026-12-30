@@ -1,9 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { verifyRemoteCustomer } from "@/lib/remote-customer";
-import { prisma } from "@/lib/prisma";
 import { createBooking, checkBookingTimeAvailable } from "@/lib/db";
-import { getEffectiveAccess, canBook } from "@/lib/plans";
+import { getEffectiveAccess, canBook, loadOperationalRestaurant } from "@/lib/plans";
 import { apiError, handleRouteError, readJson } from "@/lib/api";
 import { clientIp, rateLimitAsync } from "@/lib/rate-limit";
 
@@ -30,17 +29,7 @@ export async function POST(req: Request) {
     const verified = await verifyRemoteCustomer(parsed.data.slug, parsed.data.verificationToken);
     if (!verified) return apiError("Customer verification is invalid or expired.", 401);
 
-    const restaurant = await prisma.restaurant.findUnique({
-      where: { id: verified.restaurantId },
-      select: {
-        plan: true,
-        featureOverrides: true,
-        limitOverrides: true,
-        starNumber: true,
-        bookingsEnabled: true,
-        isActive: true,
-      },
-    });
+    const restaurant = await loadOperationalRestaurant(verified.restaurantId);
     if (!restaurant?.isActive) return apiError("Business is unavailable.", 403);
     const access = await getEffectiveAccess(restaurant);
     if (!canBook(access, restaurant.bookingsEnabled)) return apiError("Remote bookings are not available.", 403);

@@ -87,8 +87,10 @@ export default function OrdersPageClient({ restaurant, table, orders: initialOrd
   }, [tableSession.id, router, baseUrl, params.tableToken, movedTo]);
 
   useEffect(() => {
-    const interval = setInterval(refreshOrders, 3000);
-    return () => clearInterval(interval);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refreshOrders();
+    }, 8000);
+    return () => window.clearInterval(interval);
   }, [refreshOrders]);
 
   const allItems = visibleOrders.flatMap((o) => o.orderItems);

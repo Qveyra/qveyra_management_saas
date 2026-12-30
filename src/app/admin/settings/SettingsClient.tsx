@@ -71,6 +71,9 @@ interface Props {
     canUseQrTables: boolean;
     canUseCatalogue?: boolean;
     canTakeOrders?: boolean;
+    customerOrderingEnabled?: boolean;
+    customerBookingEnabled?: boolean;
+    canRegisterCustomers?: boolean;
   };
 }
 
@@ -406,7 +409,14 @@ export default function SettingsClient({ restaurant, redirectTo = "/admin", capa
       </Card>
     </form>
 
-      <CustomerQrCard slug={restaurant.slug} name={restaurant.name} language={lang} />
+      <CustomerQrCard
+        slug={restaurant.slug}
+        name={restaurant.name}
+        language={lang}
+        orderingEnabled={capabilities?.customerOrderingEnabled ?? capabilities?.canTakeOrders ?? false}
+        bookingEnabled={capabilities?.customerBookingEnabled ?? capabilities?.canManageBookings ?? false}
+        showRegisterLink={capabilities?.canRegisterCustomers ?? false}
+      />
 
       <Card>
         <CardHeader>
