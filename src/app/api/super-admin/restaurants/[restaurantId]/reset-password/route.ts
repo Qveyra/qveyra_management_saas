@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import bcrypt from "bcryptjs";
 import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { logActivity } from "@/lib/activity";
+import { hashPassword } from "@/lib/password";
 
 const schema = z.object({ password: z.string().min(8).max(128) });
 
@@ -17,7 +17,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ restaur
   const result = await prisma.user.updateMany({
     where: { restaurantId, role: "RESTAURANT_ADMIN" },
     // Bump tokenVersion so every existing login of that owner is revoked.
-    data: { passwordHash: await bcrypt.hash(parsed.data.password, 12), tokenVersion: { increment: 1 } },
+    data: { passwordHash: await hashPassword(parsed.data.password), tokenVersion: { increment: 1 } },
   });
   if (!result.count) return NextResponse.json({ error: "Owner not found" }, { status: 404 });
   await logActivity("password_reset", { restaurantId, restaurantName: restaurant?.name ?? null });

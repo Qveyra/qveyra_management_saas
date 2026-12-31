@@ -36,6 +36,7 @@ export default async function MenuPage() {
             unitLabel: true,
             specifications: true,
             isFeatured: true,
+            isBestSeller: true,
             priceOnRequest: true,
             isDraft: true,
             price: true,

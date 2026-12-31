@@ -1,5 +1,5 @@
 ﻿import { NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import { isRestaurantOperational, loadOperationalRestaurant } from "@/lib/plans";
 import {
   getAdminAccessContext,
   canBookings,
@@ -11,13 +11,13 @@ import {
   type AdminAccessContext,
 } from "@/lib/admin-access";
 
-export async function requireAdminApiAccess(restaurantId: string) {
-  const restaurant = await prisma.restaurant.findUnique({
-    where: { id: restaurantId },
-    select: { plan: true, featureOverrides: true, limitOverrides: true, starNumber: true, bookingsEnabled: true, accountType: true },
-  });
+export async function requireAdminApiAccess(
+  restaurantId: string
+): Promise<{ ctx: AdminAccessContext; inactive?: false } | { ctx?: undefined; inactive: true } | null> {
+  const restaurant = await loadOperationalRestaurant(restaurantId);
   if (!restaurant) return null;
-  return getAdminAccessContext(restaurant);
+  if (!isRestaurantOperational(restaurant)) return { inactive: true };
+  return { ctx: await getAdminAccessContext(restaurant) };
 }
 
 export function forbiddenFeature(feature: string) {
@@ -101,8 +101,15 @@ export async function enforceAdminApiFeature(
   pathname: string,
   options?: string | AdminApiGuardOptions
 ) {
-  const ctx = await requireAdminApiAccess(restaurantId);
-  if (!ctx) return NextResponse.json({ error: "Business not found." }, { status: 404 });
+  const accessResult = await requireAdminApiAccess(restaurantId);
+  if (!accessResult) return NextResponse.json({ error: "Business not found." }, { status: 404 });
+  if (accessResult.inactive) {
+    return NextResponse.json(
+      { error: "This business account is currently inactive or suspended." },
+      { status: 403 }
+    );
+  }
+  const ctx = accessResult.ctx;
 
   const opts: AdminApiGuardOptions = typeof options === "string" ? { method: options } : options ?? {};
   const capability = opts.capability ?? requiredAdminApiCapability(pathname, opts.method);

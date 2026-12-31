@@ -527,12 +527,17 @@ export async function getDashboardTopPerformers(restaurantId: string, from: stri
       by: ["serviceName"],
       where: { restaurantId, status: "COMPLETED", bookingDate: { gte: from, lte: to } },
       _count: { _all: true },
+      _sum: { chargedAmount: true, amount: true },
       orderBy: { _count: { serviceName: "desc" } },
       take: 5,
     }) : Promise.resolve([]),
   ]);
   return {
     products: products.map((item) => ({ name: item.menuItemName, count: item._sum.quantity ?? 0, amount: Number(item._sum.subtotal ?? 0) })),
-    services: services.map((service) => ({ name: service.serviceName ?? "Service", count: service._count._all, amount: 0 })),
+    services: services.map((service) => ({
+      name: service.serviceName ?? "Service",
+      count: service._count._all,
+      amount: Number(service._sum.chargedAmount ?? service._sum.amount ?? 0),
+    })),
   };
 }

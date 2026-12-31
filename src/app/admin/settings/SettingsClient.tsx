@@ -28,7 +28,16 @@ const settingsSchema = z.object({
   currency: z.string().default("Rs."),
   openingHours: z.string().optional(),
   language: z.enum(["EN", "NEP"]).default("EN"),
-  logoUrl: z.string().url().optional().or(z.literal("")),
+  logoUrl: z
+    .string()
+    .trim()
+    .max(2048)
+    .optional()
+    .or(z.literal(""))
+    .refine(
+      (v) => !v || v === "" || v.startsWith("/uploads/menu/") || /^https?:\/\//i.test(v),
+      "Logo URL must be an HTTP(S) URL or upload path"
+    ),
   wifiName: z.string().max(100).optional(),
   wifiPassword: z.string().max(100).optional(),
   taxRate: z.coerce.number().min(0).max(100).default(0),

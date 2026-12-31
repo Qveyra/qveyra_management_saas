@@ -38,6 +38,40 @@ export function rateLimit(key: string, limit = 10, windowMs = 60_000): boolean {
 }
 
 /**
+ * Edge-compatible async limiter. Uses a Redis-compatible HTTP REST endpoint
+ * (e.g. Upstash) when REDIS_REST_URL / REDIS_REST_TOKEN are configured so
+ * multiple replicas/hot-edge regions share counters; otherwise falls back to
+ * the in-process limiter. The TTL is refreshed on each hit (rolling window).
+ */
+export async function rateLimitEdgeAsync(key: string, limit = 10, windowMs = 60_000): Promise<boolean> {
+  const baseUrl = process.env.REDIS_REST_URL?.trim().replace(/\/+$/, "");
+  const token = process.env.REDIS_REST_TOKEN?.trim();
+  if (!baseUrl || !token) return rateLimit(key, limit, windowMs);
+  try {
+    const redisKey = `rl:${key}`;
+    const res = await fetch(`${baseUrl}/pipeline`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify([
+        ["INCR", redisKey],
+        ["PEXPIRE", redisKey, String(windowMs)],
+      ]),
+      cache: "no-store",
+    });
+    if (!res.ok) return rateLimit(key, limit, windowMs);
+    const data = (await res.json()) as Array<{ result?: unknown }>;
+    const count = Number(data[0]?.result);
+    if (!Number.isFinite(count)) return rateLimit(key, limit, windowMs);
+    return count <= limit;
+  } catch {
+    return rateLimit(key, limit, windowMs);
+  }
+}
+
+/**
  * Async limiter: uses Redis when REDIS_URL is configured (shared across app
  * replicas), otherwise falls back to the in-process limiter. Node runtime only.
  */

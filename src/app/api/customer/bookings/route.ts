@@ -2,10 +2,11 @@
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { createBooking, checkBookingTimeAvailable, getCustomerBookings } from "@/lib/db";
-import { getEffectiveAccess, canBook } from "@/lib/plans";
+import { getEffectiveAccess, canBook, isRestaurantOperational, loadOperationalRestaurant } from "@/lib/plans";
 import { apiError, handleRouteError, readJson } from "@/lib/api";
 import { clientIp, rateLimitAsync } from "@/lib/rate-limit";
 import { newRequestId } from "@/lib/logger";
+import { registerCustomerFromContact } from "@/lib/customer-identity";
 
 const createSchema = z.object({
   token: z.string().min(1),
@@ -13,6 +14,8 @@ const createSchema = z.object({
   bookingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   startMinutes: z.coerce.number().int().min(0).max(1439),
   durationMinutes: z.coerce.number().int().min(30).max(525600),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  endMinutes: z.coerce.number().int().min(0).max(1439).optional().nullable(),
   contactName: z.string().trim().min(1).max(80),
   contactPhone: z.string().trim().min(4).max(30),
   guests: z.coerce.number().int().min(1).max(500).default(1),
@@ -20,6 +23,9 @@ const createSchema = z.object({
   sessionId: z.string().optional(),
   planId: z.string().optional(),
   idempotencyKey: z.string().min(1).max(200).optional(),
+  selectedResourceId: z.string().optional().nullable(),
+  seatNumbers: z.array(z.string().trim().min(1).max(20)).max(100).optional(),
+  holdSessionKey: z.string().trim().max(120).optional().nullable(),
 });
 
 export async function POST(req: Request) {
@@ -32,32 +38,41 @@ export async function POST(req: Request) {
     const parsed = await readJson(req, createSchema);
     if (!parsed.ok) return parsed.response;
 
-    const { token, serviceId, bookingDate, startMinutes, durationMinutes, contactName, contactPhone, guests, note, sessionId, planId, idempotencyKey } =
-      parsed.data;
+    const {
+      token,
+      serviceId,
+      bookingDate,
+      startMinutes,
+      durationMinutes,
+      endDate,
+      endMinutes,
+      contactName,
+      contactPhone,
+      guests,
+      note,
+      sessionId,
+      planId,
+      idempotencyKey,
+      selectedResourceId,
+      seatNumbers,
+      holdSessionKey,
+    } = parsed.data;
 
     const table = await prisma.table.findFirst({
-      where: { qrToken: token, isActive: true, restaurant: { isActive: true } },
+      where: { qrToken: token, isActive: true },
+      select: { id: true, restaurantId: true },
     });
     if (!table) return apiError("Table is unavailable", 404, { requestId });
 
-    const restaurantMetadata = await prisma.restaurant.findUnique({
-      where: { id: table.restaurantId },
-      select: {
-        plan: true,
-        featureOverrides: true,
-        limitOverrides: true,
-        starNumber: true,
-        bookingsEnabled: true,
-      },
-    });
-    if (!restaurantMetadata) return apiError("Restaurant is unavailable", 404, { requestId });
-    const access = await getEffectiveAccess(restaurantMetadata);
-    if (!canBook(access, restaurantMetadata.bookingsEnabled)) {
+    const restaurant = await loadOperationalRestaurant(table.restaurantId);
+    if (!restaurant || !isRestaurantOperational(restaurant)) {
+      return apiError("Restaurant is unavailable", 404, { requestId });
+    }
+    const access = await getEffectiveAccess(restaurant);
+    if (!canBook(access, restaurant.bookingsEnabled)) {
       return apiError("Bookings are not available at this restaurant.", 403, { requestId });
     }
 
-    // A booking may be linked to the guest's active table session, but only if
-    // that session actually belongs to this table and restaurant.
     if (sessionId) {
       const linkedSession = await prisma.tableSession.findFirst({
         where: { id: sessionId, tableId: table.id, restaurantId: table.restaurantId },
@@ -66,37 +81,50 @@ export async function POST(req: Request) {
       if (!linkedSession) return apiError("Table session not found", 404, { requestId });
     }
 
-    // Re-check the requested range before insert so guests get a friendly,
-    // specific message when a custom time falls outside the bookable hours or
-    // overlaps fully-booked venues.
-    // Multi-day membership plans do not consume an hourly slot.
-    if (durationMinutes <= 1440) {
+    if (durationMinutes <= 1440 || endDate) {
       const timeCheck = await checkBookingTimeAvailable({
         restaurantId: table.restaurantId,
         serviceId,
         bookingDate,
         startMinutes,
         durationMinutes,
+        endDate,
+        endMinutes,
         guests,
+        selectedResourceId,
+        seatNumbers,
+        holdSessionKey,
       });
       if (!timeCheck.ok) {
         return apiError(timeCheck.error, 409, { requestId });
       }
     }
 
+    const customer = await registerCustomerFromContact({
+      restaurantId: table.restaurantId,
+      name: contactName,
+      phone: contactPhone,
+    }).catch(() => null);
+
     const result = await createBooking({
       restaurantId: table.restaurantId,
       serviceId,
       tableSessionId: sessionId || null,
+      customerId: customer?.id ?? null,
       contactName,
       contactPhone,
       note,
       bookingDate,
       startMinutes,
       durationMinutes,
+      endDate,
+      endMinutes,
       guests,
       planId,
       idempotencyKey,
+      selectedResourceId,
+      seatNumbers,
+      holdSessionKey,
     });
     if (!result.ok) return apiError(result.error, 409, { requestId });
     return NextResponse.json({ id: result.bookingId }, { status: 201 });
@@ -108,7 +136,6 @@ export async function POST(req: Request) {
 export async function GET(req: Request) {
   const requestId = newRequestId();
   try {
-    // Phone lookups are enumerable; throttle them per source IP.
     if (!(await rateLimitAsync(`booking-lookup:${clientIp(req)}`, 20, 60_000))) {
       return apiError("Too many lookups. Try again in a minute.", 429, { requestId });
     }
@@ -119,23 +146,17 @@ export async function GET(req: Request) {
     if (!token || !phone) return apiError("Missing parameters", 400, { requestId });
 
     const table = await prisma.table.findFirst({
-      where: { qrToken: token, isActive: true, restaurant: { isActive: true } },
+      where: { qrToken: token, isActive: true },
+      select: { restaurantId: true },
     });
     if (!table) return apiError("Table is unavailable", 404, { requestId });
 
-    const restaurantMetadata = await prisma.restaurant.findUnique({
-      where: { id: table.restaurantId },
-      select: {
-        plan: true,
-        featureOverrides: true,
-        limitOverrides: true,
-        starNumber: true,
-        bookingsEnabled: true,
-      },
-    });
-    if (!restaurantMetadata) return apiError("Restaurant is unavailable", 404, { requestId });
-    const access = await getEffectiveAccess(restaurantMetadata);
-    if (!canBook(access, restaurantMetadata.bookingsEnabled)) {
+    const restaurant = await loadOperationalRestaurant(table.restaurantId);
+    if (!restaurant || !isRestaurantOperational(restaurant)) {
+      return apiError("Restaurant is unavailable", 404, { requestId });
+    }
+    const access = await getEffectiveAccess(restaurant);
+    if (!canBook(access, restaurant.bookingsEnabled)) {
       return apiError("Bookings are not available at this restaurant.", 403, { requestId });
     }
 

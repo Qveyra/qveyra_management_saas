@@ -1,13 +1,13 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getBookableSlots } from "@/lib/db";
-import { getEffectiveAccess, canBook } from "@/lib/plans";
+import { getEffectiveAccess, canBook, isRestaurantOperational, loadOperationalRestaurant } from "@/lib/plans";
 import { apiError } from "@/lib/api";
-import { clientIp, rateLimit } from "@/lib/rate-limit";
+import { clientIp, rateLimitAsync } from "@/lib/rate-limit";
 
 export async function GET(req: Request) {
   // Availability is a DB-heavy public endpoint; throttle by source address.
-  if (!rateLimit(`booking-availability:${clientIp(req)}`, 120, 60_000)) {
+  if (!(await rateLimitAsync(`booking-availability:${clientIp(req)}`, 120, 60_000))) {
     return apiError("Too many requests. Try again in a minute.", 429);
   }
 
@@ -21,60 +21,32 @@ export async function GET(req: Request) {
     return apiError("Missing or invalid parameters", 400);
   }
 
-  let restaurantId: string;
-  let bookingsEnabled = false;
-  let restaurantMeta: {
-    plan: string;
-    featureOverrides: string | null;
-    limitOverrides: string | null;
-    starNumber: number | null;
-    bookingsEnabled: boolean;
-  } | null = null;
-
+  let restaurantId: string | null = null;
   if (slug) {
-    const restaurant = await prisma.restaurant.findFirst({
-      where: { slug, isActive: true },
-      select: {
-        id: true,
-        bookingsEnabled: true,
-        plan: true,
-        featureOverrides: true,
-        limitOverrides: true,
-        starNumber: true,
-      },
+    const r = await prisma.restaurant.findFirst({
+      where: { slug },
+      select: { id: true },
     });
-    if (!restaurant) return NextResponse.json({ error: "Restaurant is unavailable" }, { status: 404 });
-    restaurantId = restaurant.id;
-    bookingsEnabled = restaurant.bookingsEnabled;
-    restaurantMeta = restaurant;
-  } else {
+    restaurantId = r?.id ?? null;
+  } else if (token) {
     const table = await prisma.table.findFirst({
-      where: { qrToken: token!, isActive: true, restaurant: { isActive: true } },
+      where: { qrToken: token, isActive: true },
       select: { restaurantId: true },
     });
-    if (!table) return NextResponse.json({ error: "Table is unavailable" }, { status: 404 });
-
-    const restaurant = await prisma.restaurant.findUnique({
-      where: { id: table.restaurantId },
-      select: {
-        id: true,
-        bookingsEnabled: true,
-        plan: true,
-        featureOverrides: true,
-        limitOverrides: true,
-        starNumber: true,
-      },
-    });
-    if (!restaurant) return NextResponse.json({ error: "Restaurant is unavailable" }, { status: 404 });
-    restaurantId = restaurant.id;
-    bookingsEnabled = restaurant.bookingsEnabled;
-    restaurantMeta = restaurant;
+    restaurantId = table?.restaurantId ?? null;
   }
 
-  if (!restaurantMeta) return NextResponse.json({ error: "Restaurant is unavailable" }, { status: 404 });
+  if (!restaurantId) {
+    return NextResponse.json({ error: token ? "Table is unavailable" : "Restaurant is unavailable" }, { status: 404 });
+  }
 
-  const access = await getEffectiveAccess(restaurantMeta);
-  if (!canBook(access, bookingsEnabled)) {
+  const restaurant = await loadOperationalRestaurant(restaurantId);
+  if (!restaurant || !isRestaurantOperational(restaurant)) {
+    return NextResponse.json({ error: "Restaurant is unavailable" }, { status: 404 });
+  }
+
+  const access = await getEffectiveAccess(restaurant);
+  if (!canBook(access, restaurant.bookingsEnabled)) {
     return NextResponse.json({ error: "Bookings are not available at this restaurant." }, { status: 403 });
   }
 
@@ -87,7 +59,32 @@ export async function GET(req: Request) {
     return NextResponse.json({ slots: [], summary: null, readOnly: true });
   }
 
-  const availability = await getBookableSlots(serviceId, restaurantId, date);
+  const startMinutesParam = searchParams.get("startMinutes");
+  const durationMinutesParam = searchParams.get("durationMinutes");
+  const endDateParam = searchParams.get("endDate");
+  const endMinutesParam = searchParams.get("endMinutes");
+  const holdSessionKey = searchParams.get("holdSessionKey");
+
+  const startMinutes = startMinutesParam != null && /^\d+$/.test(startMinutesParam)
+    ? Number(startMinutesParam)
+    : undefined;
+  const durationMinutes = durationMinutesParam != null && /^\d+$/.test(durationMinutesParam)
+    ? Number(durationMinutesParam)
+    : undefined;
+  const endDate = endDateParam && /^\d{4}-\d{2}-\d{2}$/.test(endDateParam)
+    ? endDateParam
+    : undefined;
+  const endMinutes = endMinutesParam != null && /^\d+$/.test(endMinutesParam)
+    ? Number(endMinutesParam)
+    : undefined;
+
+  const availability = await getBookableSlots(serviceId, restaurantId, date, {
+    startMinutes,
+    durationMinutes,
+    endDate,
+    endMinutes,
+    excludeHoldSessionKey: holdSessionKey,
+  });
   if (!availability) return NextResponse.json({ error: "Service not found" }, { status: 404 });
   return NextResponse.json(availability);
 }

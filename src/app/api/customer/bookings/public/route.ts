@@ -2,9 +2,9 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { createBooking, checkBookingTimeAvailable, getCustomerBookings } from "@/lib/db";
-import { getEffectiveAccess, canBook } from "@/lib/plans";
+import { getEffectiveAccess, canBook, isRestaurantOperational, loadOperationalRestaurant } from "@/lib/plans";
 import { apiError, handleRouteError, readJson } from "@/lib/api";
-import { clientIp, rateLimit } from "@/lib/rate-limit";
+import { clientIp, rateLimitAsync } from "@/lib/rate-limit";
 import { newRequestId } from "@/lib/logger";
 
 const createSchema = z.object({
@@ -13,37 +13,58 @@ const createSchema = z.object({
   bookingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   startMinutes: z.coerce.number().int().min(0).max(1439),
   durationMinutes: z.coerce.number().int().min(30).max(525600),
+  endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  endMinutes: z.coerce.number().int().min(0).max(1439).optional().nullable(),
   contactName: z.string().trim().min(1).max(80),
   contactPhone: z.string().trim().min(4).max(30),
   guests: z.coerce.number().int().min(1).max(500).default(1),
   note: z.string().trim().max(500).optional(),
   planId: z.string().optional(),
+  idempotencyKey: z.string().min(1).max(200).optional(),
+  selectedResourceId: z.string().optional().nullable(),
+  seatNumbers: z.array(z.string().trim().min(1).max(20)).max(100).optional(),
+  holdSessionKey: z.string().trim().max(120).optional().nullable(),
 });
 
 export async function POST(req: Request) {
   const requestId = newRequestId();
   try {
-    if (!rateLimit(`booking:${clientIp(req)}`, 6, 60_000)) {
+    if (!(await rateLimitAsync(`booking:${clientIp(req)}`, 6, 60_000))) {
       return apiError("Too many booking attempts. Try again in a minute.", 429, { requestId });
     }
 
     const parsed = await readJson(req, createSchema);
     if (!parsed.ok) return parsed.response;
 
-    const { slug, serviceId, bookingDate, startMinutes, durationMinutes, contactName, contactPhone, guests, note, planId } = parsed.data;
+    const {
+      slug,
+      serviceId,
+      bookingDate,
+      startMinutes,
+      durationMinutes,
+      endDate,
+      endMinutes,
+      contactName,
+      contactPhone,
+      guests,
+      note,
+      planId,
+      idempotencyKey,
+      selectedResourceId,
+      seatNumbers,
+      holdSessionKey,
+    } = parsed.data;
 
-    const restaurant = await prisma.restaurant.findFirst({
-      where: { slug, isActive: true },
-      select: {
-        id: true,
-        bookingsEnabled: true,
-        plan: true,
-        featureOverrides: true,
-        limitOverrides: true,
-        starNumber: true,
-      },
+    const ref = await prisma.restaurant.findFirst({
+      where: { slug },
+      select: { id: true },
     });
-    if (!restaurant) return apiError("Restaurant is unavailable", 404, { requestId });
+    if (!ref) return apiError("Restaurant is unavailable", 404, { requestId });
+
+    const restaurant = await loadOperationalRestaurant(ref.id);
+    if (!restaurant || !isRestaurantOperational(restaurant)) {
+      return apiError("Restaurant is unavailable", 404, { requestId });
+    }
 
     const access = await getEffectiveAccess(restaurant);
     if (!canBook(access, restaurant.bookingsEnabled)) {
@@ -56,18 +77,19 @@ export async function POST(req: Request) {
     });
     if (!service) return apiError("Service not found", 404, { requestId });
 
-    // Re-check the requested range before insert so guests get a friendly,
-    // specific message when a custom time falls outside the bookable hours or
-    // overlaps fully-booked venues.
-    // Multi-day membership plans do not consume an hourly slot.
-    if (durationMinutes <= 1440) {
+    if (durationMinutes <= 1440 || endDate) {
       const timeCheck = await checkBookingTimeAvailable({
         restaurantId: restaurant.id,
         serviceId,
         bookingDate,
         startMinutes,
         durationMinutes,
+        endDate,
+        endMinutes,
         guests,
+        selectedResourceId,
+        seatNumbers,
+        holdSessionKey,
       });
       if (!timeCheck.ok) {
         return apiError(timeCheck.error, 409, { requestId });
@@ -84,8 +106,14 @@ export async function POST(req: Request) {
       bookingDate,
       startMinutes,
       durationMinutes,
+      endDate,
+      endMinutes,
       guests,
       planId,
+      idempotencyKey,
+      selectedResourceId,
+      seatNumbers,
+      holdSessionKey,
     });
     if (!result.ok) return apiError(result.error, 409, { requestId });
     return NextResponse.json({ id: result.bookingId }, { status: 201 });
@@ -97,7 +125,7 @@ export async function POST(req: Request) {
 export async function GET(req: Request) {
   const requestId = newRequestId();
   try {
-    if (!rateLimit(`booking-lookup:${clientIp(req)}`, 20, 60_000)) {
+    if (!(await rateLimitAsync(`booking-lookup:${clientIp(req)}`, 20, 60_000))) {
       return apiError("Too many lookups. Try again in a minute.", 429, { requestId });
     }
 
@@ -106,11 +134,16 @@ export async function GET(req: Request) {
     const phone = searchParams.get("phone");
     if (!slug || !phone) return apiError("Missing parameters", 400, { requestId });
 
-    const restaurant = await prisma.restaurant.findFirst({
-      where: { slug, isActive: true },
+    const ref = await prisma.restaurant.findFirst({
+      where: { slug },
       select: { id: true },
     });
-    if (!restaurant) return apiError("Restaurant is unavailable", 404, { requestId });
+    if (!ref) return apiError("Restaurant is unavailable", 404, { requestId });
+
+    const restaurant = await loadOperationalRestaurant(ref.id);
+    if (!restaurant || !isRestaurantOperational(restaurant)) {
+      return apiError("Restaurant is unavailable", 404, { requestId });
+    }
 
     const bookings = await getCustomerBookings(restaurant.id, phone);
     return NextResponse.json(bookings);

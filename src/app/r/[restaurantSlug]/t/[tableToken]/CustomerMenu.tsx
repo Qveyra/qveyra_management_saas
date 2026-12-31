@@ -46,6 +46,7 @@ interface MenuItem {
   unitLabel: string | null;
   specifications: string | null;
   isFeatured: boolean;
+  isBestSeller?: boolean;
   priceOnRequest: boolean;
   discountPercent: number;
   isAvailable: boolean;
@@ -733,6 +734,11 @@ export default function CustomerMenu({
                               )
                             )}
                             <p className="font-semibold text-foreground">{item.name}</p>
+                            {item.isBestSeller && (
+                              <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#B45309]">
+                                ★ {t(lang, "Best Seller", "उत्कृष्ट बिक्री")}
+                              </span>
+                            )}
                           </div>
                           {item.description && (
                             <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">{item.description}</p>

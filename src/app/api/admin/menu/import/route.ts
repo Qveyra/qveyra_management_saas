@@ -25,6 +25,7 @@ const itemSchema = z.object({
     "Image URL must be an HTTP(S) URL or a menu upload path"
   ),
   isFeatured: z.boolean(),
+  isBestSeller: z.boolean().default(false),
   isAvailable: z.boolean(),
   isDraft: z.boolean(),
   hasSpicyOption: z.boolean(),

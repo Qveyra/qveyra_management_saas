@@ -2,7 +2,7 @@ import { auth } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import bcrypt from "bcryptjs";
+import { hashPassword } from "@/lib/password";
 import { slugify } from "@/lib/utils";
 import { getPlatformSettings } from "@/lib/settings";
 import { logActivity } from "@/lib/activity";
@@ -50,12 +50,18 @@ export async function POST(req: Request) {
     if (taken) return NextResponse.json({ error: `Star #${starNumber} is already assigned to ${taken.name}.` }, { status: 409 });
   }
 
+  const normalizedEmail = ownerEmail.trim().toLowerCase();
+  const existingUser = await prisma.user.findUnique({ where: { email: normalizedEmail }, select: { id: true } });
+  if (existingUser) {
+    return NextResponse.json({ error: "An account with this owner email already exists." }, { status: 409 });
+  }
+
   // Generate unique slug
   let slug = slugify(name);
   const existing = await prisma.restaurant.findUnique({ where: { slug } });
   if (existing) slug = `${slug}-${Date.now().toString(36)}`;
 
-  const passwordHash = await bcrypt.hash(tempPassword, 12);
+  const passwordHash = await hashPassword(tempPassword);
 
   const isStar = starNumber != null;
   const effectivePlan = planId;
@@ -93,7 +99,7 @@ export async function POST(req: Request) {
     const user = await tx.user.create({
       data: {
         name: ownerName,
-        email: ownerEmail,
+        email: normalizedEmail,
         passwordHash,
         role: "RESTAURANT_ADMIN",
         restaurantId: restaurant.id,

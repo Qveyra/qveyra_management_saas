@@ -3,7 +3,7 @@ import Link from "next/link";
 import { getRestaurantBySlug, getPublicMenu, getBookableServices } from "@/lib/db";
 import type { Metadata } from "next";
 import { formatCurrency } from "@/lib/utils";
-import { loadOperationalRestaurant, getEffectiveAccess, canOrder, canBook } from "@/lib/plans";
+import { loadOperationalRestaurant, isRestaurantOperational, getEffectiveAccess, canOrder, canBook } from "@/lib/plans";
 import { t } from "@/lib/i18n";
 import { QrCode, Utensils, Languages, CalendarCheck, CheckCircle2, MapPin, Phone } from "lucide-react";
 
@@ -50,7 +50,8 @@ export default async function SlugMenuPage({ params, searchParams }: Props) {
   const restaurant = await getRestaurantBySlug(restaurantSlug);
   if (!restaurant) notFound();
 
-  if (!restaurant.isActive) {
+  const op = await loadOperationalRestaurant(restaurant.id);
+  if (!op || !isRestaurantOperational(op)) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center p-4 bg-muted">
         <div className="text-5xl mb-4">🔒</div>
@@ -63,10 +64,9 @@ export default async function SlugMenuPage({ params, searchParams }: Props) {
   }
 
   // Subscription gating: BRONZE = view-only menu; ordering needs the `ordering` feature.
-  const op = await loadOperationalRestaurant(restaurant.id);
-  const access = op ? await getEffectiveAccess(op) : null;
-  const orderingEnabled = access ? canOrder(access, restaurant.accountType) : false;
-  const bookingEnabled = access && op ? canBook(access, op.bookingsEnabled) : false;
+  const access = await getEffectiveAccess(op);
+  const orderingEnabled = canOrder(access, restaurant.accountType);
+  const bookingEnabled = canBook(access, op.bookingsEnabled);
 
   const categories = await getPublicMenu(restaurant.id);
   const totalItems = categories.reduce((n, c) => n + c.menuItems.length, 0);
@@ -410,6 +410,11 @@ export default async function SlugMenuPage({ params, searchParams }: Props) {
                               {item.isFeatured && (
                                 <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-primary/10 text-primary-text">
                                   {t(lang, "Featured", "विशेष")}
+                                </span>
+                              )}
+                              {item.isBestSeller && (
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#B45309]">
+                                  ★ {t(lang, "Best Seller", "उत्कृष्ट बिक्री")}
                                 </span>
                               )}
                               {item.catalogueType !== "PRODUCT" && (

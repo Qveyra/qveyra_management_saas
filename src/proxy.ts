@@ -2,14 +2,14 @@ import NextAuth from "next-auth";
 import { authConfig } from "@/auth.config";
 import { NextResponse } from "next/server";
 import { isSafeMethod, isSameOrigin } from "@/lib/http";
-import { clientIp, rateLimit } from "@/lib/rate-limit";
+import { clientIp, rateLimitEdgeAsync } from "@/lib/rate-limit";
 
 const { auth } = NextAuth(authConfig);
 
 const PROTECTED_API_PREFIXES = ["/api/admin", "/api/super-admin"];
 const LOGIN_CALLBACK = "/api/auth/callback/credentials";
 
-export default auth((req) => {
+export default auth(async (req) => {
   const { nextUrl } = req;
   const pathname = nextUrl.pathname;
   const isLoggedIn = !!req.auth;
@@ -35,7 +35,7 @@ export default auth((req) => {
   // Throttle credential submissions per source IP (per-email lockout lives in
   // the authorize callback). Runs only on the login callback, not on /session.
   if (pathname === LOGIN_CALLBACK && req.method === "POST") {
-    if (!rateLimit(`login-ip:${clientIp(req)}`, 30, 60_000)) {
+    if (!(await rateLimitEdgeAsync(`login-ip:${clientIp(req)}`, 30, 60_000))) {
       return NextResponse.json(
         { error: "Too many login attempts. Try again in a minute." },
         { status: 429 }

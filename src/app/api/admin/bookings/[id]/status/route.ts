@@ -3,13 +3,15 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { updateBookingStatus } from "@/lib/db";
 import { enforceAdminApiFeature } from "@/lib/admin-api-guard";
+import { apiError, handleRouteError, readJson } from "@/lib/api";
 
 const statusSchema = z.object({
   status: z.enum(["ACCEPTED", "CHECKED_IN", "IN_PROGRESS", "EARLY_CHECKOUT", "NO_SHOW", "REJECTED", "CANCELLED", "COMPLETED"]),
-  // Optional early-finish billing choice when completing a booking.
+  // Optional early-finish billing choice and payment method when completing a booking.
   chargeMode: z.enum(["FULL", "EARLY_DISCOUNT"]).optional(),
   usedMinutes: z.number().int().min(0).max(1440).optional(),
   earlyCheckout: z.boolean().optional(),
+  paymentMethod: z.enum(["CASH", "CARD", "ONLINE", "OTHER"]).optional(),
   cancellationReason: z.string().trim().max(500).optional(),
 }).superRefine((value, ctx) => {
   if (value.chargeMode === "EARLY_DISCOUNT" && value.usedMinutes === undefined) {
@@ -37,17 +39,21 @@ export async function PATCH(
   if (featureDenied) return featureDenied;
   const { id } = await params;
 
-  const body = await req.json();
-  const parsed = statusSchema.safeParse(body);
-  if (!parsed.success) return NextResponse.json({ error: "Invalid status" }, { status: 400 });
+  try {
+    const parsed = await readJson(req, statusSchema);
+    if (!parsed.ok) return parsed.response;
 
-  const result = await updateBookingStatus(id, restaurantId, parsed.data.status, {
-    chargeMode: parsed.data.chargeMode,
-    usedMinutes: parsed.data.usedMinutes,
-    earlyCheckout: parsed.data.earlyCheckout,
-    actorId: (session?.user as { id?: string } | undefined)?.id,
-    cancellationReason: parsed.data.cancellationReason,
-  });
-  if (!result.ok) return NextResponse.json({ error: result.error }, { status: 400 });
-  return NextResponse.json({ success: true, quote: result.quote ?? null });
+    const result = await updateBookingStatus(id, restaurantId, parsed.data.status, {
+      chargeMode: parsed.data.chargeMode,
+      usedMinutes: parsed.data.usedMinutes,
+      earlyCheckout: parsed.data.earlyCheckout,
+      paymentMethod: parsed.data.paymentMethod,
+      actorId: (session?.user as { id?: string } | undefined)?.id,
+      cancellationReason: parsed.data.cancellationReason,
+    });
+    if (!result.ok) return apiError(result.error, 400);
+    return NextResponse.json({ success: true, quote: result.quote ?? null });
+  } catch (error) {
+    return handleRouteError(error, { route: "PATCH /api/admin/bookings/[id]/status" });
+  }
 }

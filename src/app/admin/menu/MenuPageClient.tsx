@@ -32,6 +32,7 @@ interface MenuItem {
   unitLabel?: string | null;
   specifications?: string | null;
   isFeatured?: boolean;
+  isBestSeller?: boolean;
   priceOnRequest?: boolean;
   isDraft?: boolean;
   price: string;
@@ -376,6 +377,25 @@ export default function MenuPageClient({
       } catch {
         patchLocalItem(itemId, { isAvailable: current });
         toast({ title: "Error", description: "Could not update item availability.", variant: "destructive" });
+      }
+    });
+  };
+
+  const toggleBestSeller = async (itemId: string, current: boolean) => {
+    const next = !current;
+    await runExclusive(`bestseller:item:${itemId}`, async () => {
+      patchLocalItem(itemId, { isBestSeller: next });
+      try {
+        const res = await fetch(`/api/admin/menu/items/${itemId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ isBestSeller: next }),
+        });
+        if (!res.ok) throw new Error();
+        toast({ title: next ? "Marked as Best Seller" : "Best Seller tag removed", variant: "success" });
+      } catch {
+        patchLocalItem(itemId, { isBestSeller: current });
+        toast({ title: "Error", description: "Could not update Best Seller tag.", variant: "destructive" });
       }
     });
   };
@@ -836,6 +856,7 @@ export default function MenuPageClient({
           search={normalizedSearch}
           busy={busy}
           onToggleItem={toggleAvailability}
+          onToggleBestSeller={toggleBestSeller}
           onSaveItemPrice={saveItemPrice}
           onToggleVariant={toggleVariantAvailability}
           onSaveVariantPrice={saveVariantPrice}
@@ -1106,6 +1127,7 @@ export default function MenuPageClient({
                                       : "🟢 Veg"}
                                   </span>}
                                   {item.isFeatured && <Badge variant="secondary">Featured</Badge>}
+                                  {item.isBestSeller && <Badge variant="default">★ Best Seller</Badge>}
                                   {item.isDraft && <Badge variant="warning">Draft</Badge>}
                                 </div>
                                 {item.description && (
@@ -1178,6 +1200,23 @@ export default function MenuPageClient({
                               <p className="font-semibold text-foreground text-sm shrink-0">
                                 {item.priceOnRequest ? "Price on request" : formatCurrency(item.price)}{!item.priceOnRequest && item.unitLabel && <span className="ml-1 text-xs font-normal text-muted-foreground">{item.unitLabel}</span>}
                               </p>
+
+                              {/* Best Seller tag toggle */}
+                              {!item.isDraft && (
+                                <button
+                                  type="button"
+                                  onClick={() => toggleBestSeller(item.id, Boolean(item.isBestSeller))}
+                                  disabled={Boolean(busy[`bestseller:item:${item.id}`])}
+                                  title={item.isBestSeller ? "Remove Best Seller tag" : "Mark as Best Seller"}
+                                  className={`text-xs px-2.5 py-1 rounded-full font-medium transition-colors shrink-0 disabled:opacity-50 ${
+                                    item.isBestSeller
+                                      ? "bg-[#FEF3C7] text-[#B45309] hover:bg-[#FDE68A] dark:bg-[#45290B] dark:text-[#FCD34D]"
+                                      : "bg-muted text-muted-foreground hover:bg-muted/70"
+                                  }`}
+                                >
+                                  ★ {item.isBestSeller ? "Best Seller" : "Best Seller?"}
+                                </button>
+                              )}
 
                               {/* Available / Publish toggle */}
                               {item.isDraft ? (
@@ -1259,6 +1298,7 @@ interface AvailabilityViewProps {
   search: string;
   busy: Record<string, boolean>;
   onToggleItem: (itemId: string, current: boolean) => void;
+  onToggleBestSeller: (itemId: string, current: boolean) => void;
   onSaveItemPrice: (item: MenuItem, rawPrice: string) => void;
   onToggleVariant: (itemId: string, variantId: string, current: boolean) => void;
   onSaveVariantPrice: (item: MenuItem, variant: Variant, rawPrice: string) => void;
@@ -1290,6 +1330,7 @@ function AvailabilityView({
   search,
   busy,
   onToggleItem,
+  onToggleBestSeller,
   onSaveItemPrice,
   onToggleVariant,
   onSaveVariantPrice,
@@ -1386,17 +1427,35 @@ function AvailabilityView({
               {category.menuItems.map((item) => {
                 const toggleKey = `toggle:item:${item.id}`;
                 const priceKey = `price:item:${item.id}`;
+                const bestSellerKey = `bestseller:item:${item.id}`;
                 return (
                   <div key={item.id} className="px-4 py-3 sm:px-5">
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
                       <div className="flex min-w-0 items-center gap-2 sm:flex-1">
                         <p className="text-sm font-medium text-foreground truncate">
                           {item.name}
+                          {item.isBestSeller && <Badge className="ml-2" variant="default">★ Best Seller</Badge>}
                           {item.isDraft && <Badge className="ml-2" variant="warning">Draft</Badge>}
                         </p>
                         <StatePill available={item.isAvailable} />
                       </div>
                       <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
+                        {!item.isDraft && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleBestSeller(item.id, Boolean(item.isBestSeller))}
+                            disabled={Boolean(busy[bestSellerKey])}
+                            aria-label={`Toggle Best Seller for ${item.name}`}
+                            title={item.isBestSeller ? "Remove Best Seller tag" : "Mark as Best Seller"}
+                            className={`shrink-0 text-xs px-2 py-1 rounded-full font-medium border transition-colors disabled:opacity-50 ${
+                              item.isBestSeller
+                                ? "bg-[#FEF3C7] text-[#B45309] border-[#FDE68A] hover:bg-[#FDE68A]"
+                                : "bg-card text-muted-foreground border-border hover:bg-muted/40"
+                            }`}
+                          >
+                            ★
+                          </button>
+                        )}
                         {item.priceOnRequest ? (
                           <span className="text-xs text-muted-foreground">{t(language, "Price on request", "मूल्य सोध्नुहोस्")}</span>
                         ) : (

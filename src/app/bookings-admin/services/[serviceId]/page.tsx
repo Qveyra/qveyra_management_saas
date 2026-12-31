@@ -21,6 +21,10 @@ export default async function BookingOnlyServiceDetailPage({ params, searchParam
       where: { id: serviceId, restaurantId: user.restaurantId! },
       include: {
         plans: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+        resources: {
+          orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+          include: { _count: { select: { bookings: true } } },
+        },
         _count: { select: { bookings: true } },
       },
     }),

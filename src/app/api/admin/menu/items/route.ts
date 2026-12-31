@@ -13,6 +13,7 @@ const itemSchema = z.object({
   unitLabel: z.string().trim().max(40).optional().nullable(),
   specifications: z.string().trim().max(4000).optional().nullable(),
   isFeatured: z.boolean().default(false),
+  isBestSeller: z.boolean().default(false),
   priceOnRequest: z.boolean().default(false),
   isDraft: z.boolean().default(false),
   price: z.coerce.number().min(0).default(0),

@@ -43,15 +43,33 @@ interface BookableServicePlan {
   _count?: { bookings: number };
 }
 
+interface BookableServiceResource {
+  id: string;
+  name: string;
+  capacity: number;
+  isActive: boolean;
+  sortOrder: number;
+  _count?: { bookings: number };
+}
+
 interface BookableService {
   id: string;
   name: string;
   type: "ROOM" | "POOL" | "TABLE_GAME" | "ADVENTURE" | "OTHER";
+  bookingModel?: "EXCLUSIVE_RESOURCE" | "SHARED_CAPACITY" | "APPOINTMENT" | "TICKET_SEAT" | "MULTI_DAY" | "SCHEDULED_SESSION";
   description: string | null;
   price: string;
   imageUrl: string | null;
   capacity: number;
   venueCount: number;
+  minQuantity?: number;
+  maxQuantity?: number;
+  minimumAdvanceMinutes?: number;
+  maximumAdvanceDays?: number;
+  bookingCutoffMinutes?: number;
+  bufferMinutes?: number;
+  allowSeatSelection?: boolean;
+  seatsJson?: string[] | null;
   slotDurationMinutes: number;
   openingMinutes: number;
   closingMinutes: number;
@@ -59,6 +77,7 @@ interface BookableService {
   isActive: boolean;
   sortOrder: number;
   plans: BookableServicePlan[];
+  resources?: BookableServiceResource[];
   _count?: { bookings: number };
 }
 
@@ -97,6 +116,7 @@ export default function ServiceDetailClient({ service: initialService, recentBoo
   const [savingHours, setSavingHours] = React.useState(false);
   const [editImageUrl, setEditImageUrl] = React.useState(initialService.imageUrl ?? "");
   const [uploadingImage, setUploadingImage] = React.useState(false);
+  const [busyResourceId, setBusyResourceId] = React.useState<string | null>(null);
   const editFileRef = React.useRef<HTMLInputElement | null>(null);
 
   const tr = (en: string, nep: string) => t(language, en, nep);
@@ -149,14 +169,27 @@ export default function ServiceDetailClient({ service: initialService, recentBoo
       });
       return;
     }
+    const seatsList = String(body.seatsText ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
     const payload = {
       name: String(body.name),
       type: String(body.type),
-      description: body.description ? String(body.description) : null,
+      bookingModel: String(body.bookingModel || service.bookingModel || "SHARED_CAPACITY"),
+      description: body.description ? String(body.description).trim() : null,
       price: Number(body.price),
       imageUrl: body.imageUrl ? String(body.imageUrl) : null,
       capacity: Number(body.capacity),
       venueCount: Number(body.venueCount),
+      minQuantity: Number(body.minQuantity || 1),
+      maxQuantity: Number(body.maxQuantity || 10),
+      bufferMinutes: Number(body.bufferMinutes || 0),
+      minimumAdvanceMinutes: Number(body.minimumAdvanceMinutes || 0),
+      bookingCutoffMinutes: Number(body.bookingCutoffMinutes || 0),
+      maximumAdvanceDays: Number(body.maximumAdvanceDays || 365),
+      allowSeatSelection: body.allowSeatSelection === "on",
+      seatsJson: seatsList,
       slotDurationMinutes: Number(body.slotDuration) * 60,
       openingMinutes,
       closingMinutes,
@@ -310,6 +343,64 @@ export default function ServiceDetailClient({ service: initialService, recentBoo
     }
   };
 
+  const addResource = async (form: HTMLFormElement) => {
+    const body = Object.fromEntries(new FormData(form).entries());
+    const name = String(body.resourceName ?? "").trim();
+    const capacity = Number(body.resourceCapacity ?? service.capacity ?? 2);
+    if (!name) {
+      toast({ title: tr("Resource name is required", "स्रोत नाम आवश्यक छ"), variant: "destructive" });
+      return;
+    }
+    const res = await fetch(`/api/admin/booking-services/${service.id}/resources`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, capacity }),
+    });
+    if (res.ok) {
+      toast({ title: `${name} ${tr("added", "थपियो")}`, variant: "success" });
+      form.reset();
+      await loadService();
+      router.refresh();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      toast({ title: tr("Could not add resource", "स्रोत थप्न सकिएन"), variant: "destructive", description: typeof err.error === "string" ? err.error : undefined });
+    }
+  };
+
+  const toggleResource = async (resource: BookableServiceResource) => {
+    setBusyResourceId(resource.id);
+    const res = await fetch(`/api/admin/booking-services/${service.id}/resources`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ resourceId: resource.id, isActive: !resource.isActive }),
+    });
+    setBusyResourceId(null);
+    if (res.ok) {
+      toast({ title: resource.isActive ? tr("Resource hidden", "स्रोत लुकाइयो") : tr("Resource active", "स्रोत सक्रिय भयो"), variant: "success" });
+      await loadService();
+      router.refresh();
+    } else {
+      toast({ title: tr("Could not update resource", "स्रोत अद्यावधिक गर्न सकिएन"), variant: "destructive" });
+    }
+  };
+
+  const removeResource = async (resource: BookableServiceResource) => {
+    if (!confirm(tr(`Delete "${resource.name}"?`, `"${resource.name}" मेट्ने हो?`))) return;
+    setBusyResourceId(resource.id);
+    const res = await fetch(`/api/admin/booking-services/${service.id}/resources?resourceId=${encodeURIComponent(resource.id)}`, {
+      method: "DELETE",
+    });
+    setBusyResourceId(null);
+    if (res.ok) {
+      toast({ title: tr("Resource deleted", "स्रोत मेटियो"), variant: "success" });
+      await loadService();
+      router.refresh();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      toast({ title: tr("Could not delete resource", "स्रोत मेट्न सकिएन"), variant: "destructive", description: err.error });
+    }
+  };
+
   const removePlan = async (plan: BookableServicePlan) => {
     if (!confirm(tr(`Delete the "${plan.name}" plan?`, `"${plan.name}" योजना मेट्ने हो?`))) return;
     setBusyPlanId(plan.id);
@@ -340,6 +431,17 @@ export default function ServiceDetailClient({ service: initialService, recentBoo
         </select>
       </div>
       <div className="space-y-1.5">
+        <label className="text-xs font-medium text-muted-foreground">{tr("Booking model", "बुकिङ मोडेल")}</label>
+        <select name="bookingModel" defaultValue={service.bookingModel ?? "SHARED_CAPACITY"} className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring">
+          <option value="SHARED_CAPACITY">{tr("Shared capacity (pools / open sessions)", "साझा क्षमता (पोखरी / खुला सेसन)")}</option>
+          <option value="EXCLUSIVE_RESOURCE">{tr("Exclusive room / table / bay", "एकल कोठा / टेबल / बे")}</option>
+          <option value="APPOINTMENT">{tr("Appointment / specialist slot", "अपॉइन्टमेन्ट / विशेषज्ञ")}</option>
+          <option value="TICKET_SEAT">{tr("Ticketed / seat selection", "टिकट / सिट छनोट")}</option>
+          <option value="MULTI_DAY">{tr("Multi-day stay (check-in / check-out)", "बहु-दिने बसाइ")}</option>
+          <option value="SCHEDULED_SESSION">{tr("Scheduled class / fitness session", "निर्धारित कक्षा / सेसन")}</option>
+        </select>
+      </div>
+      <div className="space-y-1.5">
         <label className="text-xs font-medium text-muted-foreground">{tr("Price (Rs.) *", "मूल्य (रु.) *")}</label>
         <Input name="price" type="number" min="0" step="0.01" defaultValue={formatPrice(service.price)} required />
       </div>
@@ -351,12 +453,31 @@ export default function ServiceDetailClient({ service: initialService, recentBoo
         <label className="text-xs font-medium text-muted-foreground">{tr("Concurrent bookings allowed", "एकै समयमा कति बुकिङ")}</label>
         <Input name="venueCount" type="number" min="1" max="100" defaultValue={service.venueCount} />
         <p className="text-[11px] text-muted-foreground">
-          {tr("1 = a booked time slot is blocked for everyone.", "१ = बुक भएपछि त्यो समय सबैका लागि बन्द हुन्छ।")}
+          {tr("Overridden by active rooms/staff/tables below when added.", "तल कोठा/कर्मचारी/टेबल थप्दा तिनको संख्या लागू हुन्छ।")}
         </p>
       </div>
       <div className="space-y-1.5">
         <label className="text-xs font-medium text-muted-foreground">{tr("Duration (hours) *", "अवधि (घण्टा) *")}</label>
         <Input name="slotDuration" type="number" min="1" max="24" defaultValue={Math.round(service.slotDurationMinutes / 60)} required />
+      </div>
+      <div className="space-y-1.5">
+        <label className="text-xs font-medium text-muted-foreground">{tr("Buffer between bookings (min)", "बुकिङ बीचको अन्तराल (मिनेट)")}</label>
+        <Input name="bufferMinutes" type="number" min="0" max="1440" defaultValue={service.bufferMinutes ?? 0} />
+      </div>
+      <div className="space-y-1.5">
+        <label className="text-xs font-medium text-muted-foreground">{tr("Min / Max guests per booking", "न्यूनतम / अधिकतम पाहुना")}</label>
+        <div className="grid grid-cols-2 gap-2">
+          <Input name="minQuantity" type="number" min="1" max="500" defaultValue={service.minQuantity ?? 1} placeholder="Min" />
+          <Input name="maxQuantity" type="number" min="1" max="500" defaultValue={service.maxQuantity ?? 10} placeholder="Max" />
+        </div>
+      </div>
+      <div className="space-y-1.5">
+        <label className="text-xs font-medium text-muted-foreground">{tr("Advance / Cutoff (min) & Max days", "अग्रिम / कटअफ (मिनेट) र अधिकतम दिन")}</label>
+        <div className="grid grid-cols-3 gap-2">
+          <Input name="minimumAdvanceMinutes" type="number" min="0" max="525600" defaultValue={service.minimumAdvanceMinutes ?? 0} title="Min advance minutes" />
+          <Input name="bookingCutoffMinutes" type="number" min="0" max="1440" defaultValue={service.bookingCutoffMinutes ?? 0} title="Cutoff minutes" />
+          <Input name="maximumAdvanceDays" type="number" min="1" max="3650" defaultValue={service.maximumAdvanceDays ?? 365} title="Max advance days" />
+        </div>
       </div>
       <div className="space-y-1.5">
         <label className="text-xs font-medium text-muted-foreground">{tr("Available from", "उपलब्ध सुरु")}</label>
@@ -365,6 +486,17 @@ export default function ServiceDetailClient({ service: initialService, recentBoo
       <div className="space-y-1.5">
         <label className="text-xs font-medium text-muted-foreground">{tr("Available until", "उपलब्ध अन्त्य")}</label>
         <Input name="closingTime" type="time" step={900} defaultValue={minutesLabel(service.closingMinutes)} required />
+      </div>
+      <div className="space-y-1.5 sm:col-span-2">
+        <label className="flex items-center gap-2 text-sm text-foreground">
+          <input type="checkbox" name="allowSeatSelection" defaultChecked={Boolean(service.allowSeatSelection)} className="w-4 h-4 accent-orange-500" />
+          {tr("Enable seat / spot selection (e.g. A1, A2, Mat 1, Mat 2)", "सिट / स्थान छनोट सक्षम गर्नुहोस्")}
+        </label>
+        <Input
+          name="seatsText"
+          defaultValue={Array.isArray(service.seatsJson) ? service.seatsJson.join(", ") : ""}
+          placeholder={tr("Comma-separated seats/spots, e.g. A1, A2, A3, B1, B2", "जस्तै: A1, A2, A3, B1, B2")}
+        />
       </div>
       <div className="space-y-1.5">
         <label className="text-xs font-medium text-muted-foreground">{tr("Photo / Image (optional)", "फोटो / छवि (वैकल्पिक)")}</label>
@@ -711,6 +843,85 @@ export default function ServiceDetailClient({ service: initialService, recentBoo
             </div>
           </div>
         )}
+      </div>
+
+      {/* Resources (rooms, staff/stylists, pool tables, trainers) */}
+      <div className="bg-card rounded-2xl border border-border p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-foreground flex items-center gap-2">
+              <Users className="w-4 h-4 text-primary-text" /> {tr("Rooms / Staff / Tables (Resources)", "कोठा / कर्मचारी / टेबल (स्रोतहरू)")}
+            </h2>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              {tr("Assign named rooms, stylists, game tables, or trainers so guests can pick one without double bookings.", "दोहोरिने बुकिङ रोक्न कोठा, कर्मचारी, टेबल वा प्रशिक्षक थप्नुहोस्।")}
+            </p>
+          </div>
+          <span className="text-xs text-muted-foreground">
+            {(service.resources ?? []).filter((r) => r.isActive).length} {tr("active", "सक्रिय")}
+          </span>
+        </div>
+
+        {!service.resources || service.resources.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            {tr("No individual resources added yet — capacity uses the concurrent bookings count above.", "अहिलेसम्म कुनै स्रोत थपिएको छैन — माथिको संख्या अनुसार क्षमता चल्छ।")}
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {service.resources.map((r) => (
+              <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border px-3 py-2">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-foreground">
+                    {r.name}
+                    <span className={`ml-2 text-[10px] px-1.5 py-0.5 rounded-full ${r.isActive ? "bg-[#DCFCE7] text-[#15803D]" : "bg-muted text-muted-foreground"}`}>
+                      {r.isActive ? tr("active", "सक्रिय") : tr("hidden", "लुकाइएको")}
+                    </span>
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {tr("Capacity", "क्षमता")}: {r.capacity} {tr("guests", "जना")} · {r._count?.bookings ?? 0} {tr("bookings", "बुकिङ")}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busyResourceId === r.id}
+                    onClick={() => toggleResource(r)}
+                    className="px-2.5 py-1 rounded-md border border-border text-xs text-muted-foreground hover:bg-muted/40 disabled:opacity-50"
+                  >
+                    {r.isActive ? tr("Hide", "लुकाउनुहोस्") : tr("Show", "देखाउनुहोस्")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyResourceId === r.id}
+                    onClick={() => removeResource(r)}
+                    className="px-2.5 py-1 rounded-md border border-[#FECACA] text-xs text-[#DC2626] hover:bg-[#FEE2E2] disabled:opacity-50"
+                  >
+                    {busyResourceId === r.id ? <Loader2 className="w-3 h-3 animate-spin" /> : tr("Delete", "मेट्नुहोस्")}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            addResource(e.currentTarget);
+          }}
+          className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end border-t border-border pt-3"
+        >
+          <div className="space-y-1 sm:col-span-2">
+            <label className="text-xs text-muted-foreground">{tr("Resource / Staff / Room name", "स्रोत / कर्मचारी / कोठा नाम")}</label>
+            <Input name="resourceName" placeholder={tr("e.g. Room 101, Stylist Maya, Table 1", "जस्तै: कोठा १०१, माया, टेबल १")} required />
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs text-muted-foreground">{tr("Capacity", "क्षमता")}</label>
+            <Input name="resourceCapacity" type="number" min="1" max="500" defaultValue={service.capacity} required />
+          </div>
+          <button type="submit" className="flex items-center justify-center gap-1.5 px-3 py-2 bg-primary text-primary-foreground hover:bg-primary/90 rounded-lg text-sm font-medium">
+            <Plus className="w-4 h-4" /> {tr("Add resource", "स्रोत थप्नुहोस्")}
+          </button>
+        </form>
       </div>
 
       {/* Pricing plans */}

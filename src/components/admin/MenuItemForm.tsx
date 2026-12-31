@@ -28,6 +28,7 @@ const itemSchema = z.object({
   unitLabel: z.string().max(40).optional(),
   specifications: z.string().max(4000).optional(),
   isFeatured: z.boolean().default(false),
+  isBestSeller: z.boolean().default(false),
   priceOnRequest: z.boolean().default(false),
   isDraft: z.boolean().default(false),
   price: z.coerce.number().min(0, "Price cannot be negative").optional().default(0),
@@ -71,6 +72,7 @@ interface MenuItem {
   unitLabel?: string | null;
   specifications?: string | null;
   isFeatured?: boolean;
+  isBestSeller?: boolean;
   priceOnRequest?: boolean;
   isDraft?: boolean;
   price: string;
@@ -121,6 +123,7 @@ export default function MenuItemForm({ categories, defaultCategoryId, item, acco
       unitLabel: item?.unitLabel ?? "",
       specifications: item?.specifications ?? "",
       isFeatured: item?.isFeatured ?? false,
+      isBestSeller: item?.isBestSeller ?? false,
       priceOnRequest: item?.priceOnRequest ?? false,
       isDraft: item?.isDraft ?? false,
       price: item?.price ? parseFloat(item.price) : undefined,
@@ -435,6 +438,16 @@ export default function MenuItemForm({ categories, defaultCategoryId, item, acco
               <Switch
                 checked={watch("isFeatured")}
                 onCheckedChange={(val) => setValue("isFeatured", val)}
+              />
+            </div>
+            <div className="flex items-center justify-between border-t pt-3">
+              <div>
+                <p className="text-sm font-medium text-foreground">Best Seller</p>
+                <p className="text-xs text-muted-foreground">Show a ★ Best Seller badge on customer menus</p>
+              </div>
+              <Switch
+                checked={watch("isBestSeller")}
+                onCheckedChange={(val) => setValue("isBestSeller", val)}
               />
             </div>
           </div>

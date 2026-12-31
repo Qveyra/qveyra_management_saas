@@ -28,6 +28,8 @@ export interface HubService {
   isActive: boolean;
   isBookable: boolean;
   plans?: ServicePlan[];
+  bookingModel?: string | null;
+  resources?: { id: string; name: string; capacity: number; isActive?: boolean }[];
 }
 
 interface Props {

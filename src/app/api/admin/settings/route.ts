@@ -3,7 +3,8 @@ import { prisma } from "@/lib/prisma";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { BRAND_COLOR_KEYS } from "@/lib/brand";
-import { canBookings, canManageOrders, canUseQrTables, getAdminAccessContext } from "@/lib/admin-access";
+import { can, canManageOrders, canUseQrTables, getAdminAccessContext } from "@/lib/admin-access";
+import { isRestaurantOperational, loadOperationalRestaurant } from "@/lib/plans";
 
 const brandColorSchema = z.string().refine((v) => BRAND_COLOR_KEYS.has(v), {
   message: "Unknown brand color",
@@ -17,7 +18,16 @@ const settingsSchema = z.object({
   currency: z.string().default("Rs."),
   openingHours: z.string().optional().nullable(),
   language: z.enum(["EN", "NEP"]).optional(),
-  logoUrl: z.string().url().optional().nullable(),
+  logoUrl: z
+    .string()
+    .trim()
+    .max(2048)
+    .optional()
+    .nullable()
+    .refine(
+      (v) => !v || v === "" || v.startsWith("/uploads/menu/") || /^https?:\/\//i.test(v),
+      "Invalid logo URL"
+    ),
   wifiName: z.string().max(100).optional().nullable(),
   wifiPassword: z.string().max(100).optional().nullable(),
   taxRate: z.coerce.number().min(0).max(100).optional(),
@@ -37,15 +47,15 @@ export async function PATCH(req: Request) {
   const parsed = settingsSchema.safeParse(body);
   if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
 
-  const restaurant = await prisma.restaurant.findUnique({
-    where: { id: restaurantId },
-    select: { plan: true, featureOverrides: true, limitOverrides: true, starNumber: true, bookingsEnabled: true, accountType: true },
-  });
+  const restaurant = await loadOperationalRestaurant(restaurantId);
   if (!restaurant) return NextResponse.json({ error: "Not found" }, { status: 404 });
+  if (!isRestaurantOperational(restaurant)) {
+    return NextResponse.json({ error: "This business account is currently inactive or suspended." }, { status: 403 });
+  }
 
   const data = { ...parsed.data };
   const access = await getAdminAccessContext(restaurant);
-  if (data.bookingsEnabled !== undefined && !canBookings(access)) {
+  if (data.bookingsEnabled !== undefined && !can(access.access, "bookings")) {
     return NextResponse.json({ error: "Bookings feature is not included in your current subscription." }, { status: 403 });
   }
 

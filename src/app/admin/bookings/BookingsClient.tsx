@@ -10,7 +10,7 @@ import { quoteEarlyFinishDiscount } from "@/lib/booking-pricing";
 import { useToast } from "@/components/ui/toast";
 import StatusChip from "@/components/admin/StatusChip";
 import { downloadCsv, todayStamp } from "@/lib/csv";
-import { Loader2, Phone, Users, Clock, StickyNote, Check, X, Trash2, CheckCheck, CalendarDays, Download, Receipt } from "lucide-react";
+import { Loader2, Phone, Users, Clock, StickyNote, Check, X, Trash2, CheckCheck, CalendarDays, Download, Receipt, Plus, CalendarClock } from "lucide-react";
 
 interface BookingService {
   name: string;
@@ -39,6 +39,9 @@ interface Booking {
   serviceId?: string | null;
   service?: BookingService | null;
   serviceName?: string | null;
+  endDate?: string | null;
+  endMinutes?: number | null;
+  selectedResourceId?: string | null;
 }
 
 type ViewMode = "date" | "awaiting-payment";
@@ -47,6 +50,7 @@ export interface AdminOccupancyService extends OccupancyServiceConfig {
   id: string;
   name: string;
   isActive: boolean;
+  plans?: { id: string; name: string; price: string; durationMinutes: number; isActive: boolean }[];
 }
 
 interface Props {
@@ -64,6 +68,30 @@ function timeLabel(minutes: number): string {
   const m = String(minutes % 60).padStart(2, "0");
   return `${h}:${m}`;
 }
+
+function minutesOfTime(value: string): number {
+  const [h, m] = value.split(":").map(Number);
+  return (Number.isFinite(h) ? Math.max(0, Math.min(23, Math.floor(h))) : 0) * 60 +
+    (Number.isFinite(m) ? Math.max(0, Math.min(59, Math.floor(m))) : 0);
+}
+
+interface BookingFormValues {
+  serviceId: string;
+  bookingDate: string;
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+  endDate: string;
+  contactName: string;
+  contactPhone: string;
+  guests: number;
+  note: string;
+  planId: string;
+  selectedResourceId: string;
+  confirmImmediately: boolean;
+}
+
+type BookingDialogMode = { mode: "create" } | { mode: "reschedule"; booking: Booking };
 
 export default function BookingsClient({
   initialDate,
@@ -90,6 +118,24 @@ export default function BookingsClient({
     usedMinutes: number;
     chargeMode: "FULL" | "EARLY_DISCOUNT";
   } | null>(null);
+  const [formDialog, setFormDialog] = React.useState<BookingDialogMode | null>(null);
+  const [formSaving, setFormSaving] = React.useState(false);
+  const [formError, setFormError] = React.useState<string | null>(null);
+  const [form, setForm] = React.useState<BookingFormValues>({
+    serviceId: "",
+    bookingDate: date,
+    startTime: "09:00",
+    endTime: "09:00",
+    durationMinutes: 60,
+    endDate: "",
+    contactName: "",
+    contactPhone: "",
+    guests: 1,
+    note: "",
+    planId: "",
+    selectedResourceId: "",
+    confirmImmediately: true,
+  });
 
   const bookableServices = React.useMemo(
     () => services.filter((s) => s.isActive && s.isBookable),
@@ -165,6 +211,129 @@ export default function BookingsClient({
     const base = window.location.pathname.startsWith("/bookings-admin") ? "/bookings-admin/bookings" : "/admin/bookings";
     router.replace(`${base}?${params.toString()}`);
   }, [date, view, router]);
+
+  const reloadBookings = React.useCallback(async () => {
+    const url = view === "awaiting-payment"
+      ? `/api/admin/bookings?status=awaiting-payment`
+      : `/api/admin/bookings?date=${date}`;
+    setLoading(true);
+    try {
+      const res = await fetch(url, { cache: "no-store" });
+      if (res.ok) setBookings(await res.json());
+    } catch {
+      // Best-effort refresh; keep the currently rendered list.
+    } finally {
+      setLoading(false);
+    }
+  }, [date, view]);
+
+  const selectedFormService = bookableServices.find((s) => s.id === form.serviceId) ?? null;
+  const activeFormResources = (selectedFormService?.resources ?? []).filter((r) => r.isActive !== false);
+
+  const openCreateDialog = () => {
+    const svc = occupancyService ?? bookableServices[0];
+    const startTime = timeLabel(svc?.openingMinutes ?? 540);
+    setFormError(null);
+    setForm({
+      serviceId: svc?.id ?? "",
+      bookingDate: date,
+      startTime,
+      endTime: startTime,
+      durationMinutes: svc?.slotDurationMinutes ?? 60,
+      endDate: "",
+      contactName: "",
+      contactPhone: "",
+      guests: 1,
+      note: "",
+      planId: "",
+      selectedResourceId: "",
+      confirmImmediately: true,
+    });
+    setFormDialog({ mode: "create" });
+  };
+
+  const openRescheduleDialog = (booking: Booking) => {
+    const startTime = timeLabel(booking.startMinutes);
+    const endTime = timeLabel(booking.endMinutes ?? booking.startMinutes);
+    setFormError(null);
+    setForm({
+      serviceId: booking.serviceId ?? "",
+      bookingDate: booking.bookingDate,
+      startTime,
+      endTime,
+      durationMinutes: booking.durationMinutes,
+      endDate: booking.endDate ?? "",
+      contactName: booking.contactName,
+      contactPhone: booking.contactPhone,
+      guests: booking.guests,
+      note: booking.note ?? "",
+      planId: booking.planId ?? "",
+      selectedResourceId: booking.selectedResourceId ?? "",
+      confirmImmediately: true,
+    });
+    setFormDialog({ mode: "reschedule", booking });
+  };
+
+  const submitForm = async () => {
+    if (!formDialog) return;
+    setFormSaving(true);
+    setFormError(null);
+    const isCreate = formDialog.mode === "create";
+    const url = isCreate
+      ? "/api/admin/bookings"
+      : `/api/admin/bookings/${formDialog.booking.id}`;
+    const body = isCreate
+      ? {
+          serviceId: form.serviceId,
+          bookingDate: form.bookingDate,
+          startMinutes: minutesOfTime(form.startTime),
+          durationMinutes: Number(form.durationMinutes),
+          endDate: form.endDate || null,
+          endMinutes: form.endDate ? minutesOfTime(form.endTime) : null,
+          contactName: form.contactName.trim(),
+          contactPhone: form.contactPhone.trim(),
+          guests: Number(form.guests),
+          note: form.note.trim() || undefined,
+          planId: form.planId || null,
+          selectedResourceId: form.selectedResourceId || null,
+          confirmImmediately: form.confirmImmediately,
+        }
+      : {
+          bookingDate: form.bookingDate,
+          startMinutes: minutesOfTime(form.startTime),
+          durationMinutes: Number(form.durationMinutes),
+          endDate: form.endDate || null,
+          endMinutes: form.endDate ? minutesOfTime(form.endTime) : null,
+          guests: Number(form.guests),
+          selectedResourceId: form.selectedResourceId || null,
+          note: form.note.trim() || null,
+        };
+
+    try {
+      const res = await fetch(url, {
+        method: isCreate ? "POST" : "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFormError(typeof data.error === "string" ? data.error : "Could not save booking.");
+        return;
+      }
+      toast({
+        title: isCreate ? "Walk-in booking created" : "Booking rescheduled",
+        variant: "success",
+      });
+      setFormDialog(null);
+      setSelectedId(null);
+      if (form.bookingDate !== date) setDate(form.bookingDate);
+      else void reloadBookings();
+    } catch {
+      setFormError("Something went wrong. Try again.");
+    } finally {
+      setFormSaving(false);
+    }
+  };
 
   const changeStatus = async (booking: Booking, status: "ACCEPTED" | "REJECTED" | "CANCELLED" | "COMPLETED") => {
     setUpdatingId(booking.id);
@@ -365,10 +534,20 @@ export default function BookingsClient({
             </>
           )}
         </div>
+        {bookableServices.length > 0 && (
+          <button
+            type="button"
+            onClick={openCreateDialog}
+            className="ml-auto flex items-center gap-2 px-3 py-2 rounded-lg bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90"
+          >
+            <Plus className="w-4 h-4" />
+            {t(language, "New booking", "नयाँ बुकिङ")}
+          </button>
+        )}
         <button
           onClick={exportBookings}
           disabled={bookings.length === 0}
-          className="ml-auto flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-card text-sm font-medium text-foreground hover:bg-muted/40 disabled:opacity-50"
+          className={`flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-card text-sm font-medium text-foreground hover:bg-muted/40 disabled:opacity-50 ${bookableServices.length > 0 ? "" : "ml-auto"}`}
         >
           <Download className="w-4 h-4" />
           {t(language, "Export CSV", "CSV निर्यात")}
@@ -562,6 +741,16 @@ export default function BookingsClient({
                   )}
                   {(b.status === "PENDING" || b.status === "ACCEPTED") && (
                     <button
+                      type="button"
+                      onClick={() => openRescheduleDialog(b)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border bg-card text-foreground hover:bg-muted/40 text-xs font-medium"
+                    >
+                      <CalendarClock className="w-3.5 h-3.5" />
+                      {t(language, "Reschedule", "मिति सार्नुहोस्")}
+                    </button>
+                  )}
+                  {(b.status === "PENDING" || b.status === "ACCEPTED") && (
+                    <button
                       onClick={() => changeStatus(b, "CANCELLED")}
                       disabled={updatingId === b.id}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border text-muted-foreground hover:text-[#DC2626] hover:border-[#FECACA] text-xs font-medium"
@@ -718,6 +907,20 @@ export default function BookingsClient({
                 >
                   {updatingId === selected.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCheck className="w-4 h-4" />}
                   {t(language, "Finish & charge", "समाप्त र भुक्तानी")}
+                </button>
+              )}
+              {(selected.status === "PENDING" || selected.status === "ACCEPTED") && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = selected;
+                    setSelectedId(null);
+                    openRescheduleDialog(target);
+                  }}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-lg border border-border text-foreground hover:bg-muted/40 text-sm font-medium"
+                >
+                  <CalendarClock className="w-4 h-4" />
+                  {t(language, "Reschedule", "मिति सार्नुहोस्")}
                 </button>
               )}
               {(selected.status === "PENDING" || selected.status === "ACCEPTED") && (
@@ -901,6 +1104,298 @@ export default function BookingsClient({
                   `Complete & record ${formatCurrency(finishDialog.chargeMode === "EARLY_DISCOUNT" && finishQuote ? finishQuote.payableAmount : Number(finishDialog.booking.amount ?? 0), currency)}`,
                   `सम्पन्न गर्नुहोस् र ${formatCurrency(finishDialog.chargeMode === "EARLY_DISCOUNT" && finishQuote ? finishQuote.payableAmount : Number(finishDialog.booking.amount ?? 0), currency)} अभिलेख गर्नुहोस्`
                 )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {formDialog && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/40 p-0 sm:p-4"
+          onClick={() => !formSaving && setFormDialog(null)}
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            className="w-full sm:max-w-lg bg-card rounded-t-2xl sm:rounded-2xl border border-border shadow-xl max-h-[90vh] overflow-y-auto"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4 p-5 border-b border-border">
+              <div>
+                <p className="text-xs font-medium text-primary-text uppercase tracking-wide flex items-center gap-1.5">
+                  <CalendarClock className="w-3.5 h-3.5" />
+                  {formDialog.mode === "create"
+                    ? t(language, "Walk-in booking", "प्रत्यक्ष बुकिङ")
+                    : t(language, "Reschedule booking", "बुकिङ मिति सार्नुहोस्")}
+                </p>
+                <h2 className="text-lg font-bold text-foreground mt-1">
+                  {formDialog.mode === "create"
+                    ? t(language, "Create a booking for a guest", "पाहुनाका लागि बुकिङ बनाउनुहोस्")
+                    : `${formDialog.booking.contactName} · ${bookingServiceName(formDialog.booking)}`}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFormDialog(null)}
+                disabled={formSaving}
+                className="w-9 h-9 rounded-lg border border-border flex items-center justify-center text-muted-foreground hover:bg-muted/40 shrink-0 disabled:opacity-50"
+                aria-label={t(language, "Close", "बन्द गर्नुहोस्")}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3">
+              {formDialog.mode === "create" && (
+                <>
+                  <div>
+                    <label className="text-xs font-medium text-muted-foreground block mb-1" htmlFor="booking-service">
+                      {t(language, "Service", "सेवा")} *
+                    </label>
+                    <select
+                      id="booking-service"
+                      value={form.serviceId}
+                      onChange={(e) => {
+                        const svc = bookableServices.find((s) => s.id === e.target.value);
+                        setForm((prev) => ({
+                          ...prev,
+                          serviceId: e.target.value,
+                          planId: "",
+                          durationMinutes: svc?.slotDurationMinutes ?? 60,
+                          selectedResourceId: "",
+                        }));
+                      }}
+                      className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
+                    >
+                      {bookableServices.map((s) => (
+                        <option key={s.id} value={s.id}>{s.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-xs font-medium text-muted-foreground block mb-1" htmlFor="booking-contact-name">
+                        {t(language, "Guest name", "पाहुनाको नाम")} *
+                      </label>
+                      <input
+                        id="booking-contact-name"
+                        value={form.contactName}
+                        onChange={(e) => setForm((prev) => ({ ...prev, contactName: e.target.value }))}
+                        maxLength={80}
+                        className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium text-muted-foreground block mb-1" htmlFor="booking-contact-phone">
+                        {t(language, "Phone", "फोन")} *
+                      </label>
+                      <input
+                        id="booking-contact-phone"
+                        value={form.contactPhone}
+                        onChange={(e) => setForm((prev) => ({ ...prev, contactPhone: e.target.value }))}
+                        maxLength={30}
+                        className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground block mb-1" htmlFor="booking-date">
+                    {t(language, "Start date", "सुरु मिति")} *
+                  </label>
+                  <input
+                    id="booking-date"
+                    type="date"
+                    value={form.bookingDate}
+                    onChange={(e) => setForm((prev) => ({ ...prev, bookingDate: e.target.value }))}
+                    className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground block mb-1" htmlFor="booking-start-time">
+                    {t(language, "Start time", "सुरु समय")} *
+                  </label>
+                  <input
+                    id="booking-start-time"
+                    type="time"
+                    value={form.startTime}
+                    onChange={(e) => setForm((prev) => ({ ...prev, startTime: e.target.value }))}
+                    className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
+                  />
+                </div>
+              </div>
+
+              {formDialog.mode === "create" && (selectedFormService?.plans ?? []).some((p) => p.isActive) && (
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground block mb-1" htmlFor="booking-plan">
+                    {t(language, "Plan", "योजना")}
+                  </label>
+                  <select
+                    id="booking-plan"
+                    value={form.planId}
+                    onChange={(e) => {
+                      const plan = selectedFormService?.plans?.find((p) => p.id === e.target.value);
+                      setForm((prev) => ({
+                        ...prev,
+                        planId: e.target.value,
+                        durationMinutes: plan?.durationMinutes ?? prev.durationMinutes,
+                        endDate: "",
+                      }));
+                    }}
+                    className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
+                  >
+                    <option value="">{t(language, "Standard slot", "सामान्य स्लट")}</option>
+                    {(selectedFormService?.plans ?? [])
+                      .filter((p) => p.isActive)
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>{p.name} ({p.durationMinutes} min)</option>
+                      ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground block mb-1" htmlFor="booking-duration">
+                    {t(language, "Duration (minutes)", "अवधि (मिनेट)")}
+                  </label>
+                  <input
+                    id="booking-duration"
+                    type="number"
+                    min={15}
+                    max={form.endDate ? 525600 : 1440}
+                    step={15}
+                    disabled={Boolean(form.planId) || Boolean(form.endDate)}
+                    value={form.durationMinutes}
+                    onChange={(e) => setForm((prev) => ({ ...prev, durationMinutes: Number(e.target.value) || 0 }))}
+                    className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground disabled:opacity-60"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground block mb-1" htmlFor="booking-guests">
+                    {t(language, "Guests", "पाहुना")}
+                  </label>
+                  <input
+                    id="booking-guests"
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={form.guests}
+                    onChange={(e) => setForm((prev) => ({ ...prev, guests: Number(e.target.value) || 1 }))}
+                    className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground block mb-1" htmlFor="booking-end-date">
+                    {t(language, "End date (multi-day)", "अन्त्य मिति (बहुदिन)")}
+                  </label>
+                  <input
+                    id="booking-end-date"
+                    type="date"
+                    disabled={Boolean(form.planId)}
+                    value={form.endDate}
+                    onChange={(e) => setForm((prev) => ({ ...prev, endDate: e.target.value }))}
+                    className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground disabled:opacity-60"
+                  />
+                </div>
+                {form.endDate && (
+                  <div>
+                    <label className="text-xs font-medium text-muted-foreground block mb-1" htmlFor="booking-end-time">
+                      {t(language, "End time", "अन्त्य समय")}
+                    </label>
+                    <input
+                      id="booking-end-time"
+                      type="time"
+                      value={form.endTime}
+                      onChange={(e) => setForm((prev) => ({ ...prev, endTime: e.target.value }))}
+                      className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {activeFormResources.length > 0 && (
+                <div>
+                  <label className="text-xs font-medium text-muted-foreground block mb-1" htmlFor="booking-resource">
+                    {t(language, "Specific resource", "निर्दिष्ट स्थान")}
+                  </label>
+                  <select
+                    id="booking-resource"
+                    value={form.selectedResourceId}
+                    onChange={(e) => setForm((prev) => ({ ...prev, selectedResourceId: e.target.value }))}
+                    className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
+                  >
+                    <option value="">{t(language, "Auto-assign", "स्वतः छनोट")}</option>
+                    {activeFormResources.map((r) => (
+                      <option key={r.id} value={r.id}>{r.name} (cap {r.capacity})</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="text-xs font-medium text-muted-foreground block mb-1" htmlFor="booking-note">
+                  {t(language, "Note", "नोट")}
+                </label>
+                <textarea
+                  id="booking-note"
+                  rows={2}
+                  maxLength={500}
+                  value={form.note}
+                  onChange={(e) => setForm((prev) => ({ ...prev, note: e.target.value }))}
+                  className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground"
+                />
+              </div>
+
+              {formDialog.mode === "create" && (
+                <label className="flex items-center gap-2 text-sm text-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.confirmImmediately}
+                    onChange={(e) => setForm((prev) => ({ ...prev, confirmImmediately: e.target.checked }))}
+                  />
+                  {t(language, "Confirm immediately (walk-in)", "तुरुन्त स्वीकार गर्नुहोस् (प्रत्यक्ष)")}
+                </label>
+              )}
+
+              {formError && (
+                <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-[#DC2626]">{formError}</p>
+              )}
+            </div>
+
+            <div className="p-5 border-t border-border flex flex-wrap gap-2 justify-end">
+              <button
+                type="button"
+                onClick={() => setFormDialog(null)}
+                disabled={formSaving}
+                className="px-4 py-2 rounded-lg border border-border text-foreground hover:bg-muted/40 text-sm font-medium disabled:opacity-50"
+              >
+                {t(language, "Cancel", "रद्द गर्नुहोस्")}
+              </button>
+              <button
+                type="button"
+                onClick={submitForm}
+                disabled={
+                  formSaving ||
+                  (formDialog.mode === "create" &&
+                    (!form.serviceId || !form.contactName.trim() || !form.contactPhone.trim())) ||
+                  !form.bookingDate ||
+                  !form.startTime ||
+                  (!form.endDate && form.durationMinutes < 15)
+                }
+                className="flex items-center gap-2 px-4 py-2 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-sm font-semibold disabled:opacity-50"
+              >
+                {formSaving && <Loader2 className="w-4 h-4 animate-spin" />}
+                {formDialog.mode === "create"
+                  ? t(language, "Create booking", "बुकिङ बनाउनुहोस्")
+                  : t(language, "Save new time", "नयाँ समय सुरक्षित गर्नुहोस्")}
               </button>
             </div>
           </div>

@@ -5,17 +5,28 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/toast";
 import { formatCurrency } from "@/lib/utils";
-import { CheckCircle2, LogOut, Minus, Plus, ShieldCheck, ShoppingBag } from "lucide-react";
+import { CheckCircle2, Clock, LogOut, Minus, Plus, RefreshCw, ShieldCheck, ShoppingBag } from "lucide-react";
 
 interface Restaurant { id: string; name: string; slug: string; description: string | null; currency: string; phone: string | null; address: string | null; language: string }
 interface Variant { id: string; name: string; price: string; discountPercent?: number | null; isAvailable?: boolean }
-interface Item { id: string; name: string; description: string | null; price: string; discountPercent?: number | null; imageUrl: string | null; priceOnRequest: boolean; isAvailable: boolean; variants?: Variant[] }
+interface Item { id: string; name: string; description: string | null; price: string; discountPercent?: number | null; imageUrl: string | null; priceOnRequest: boolean; isAvailable: boolean; isBestSeller?: boolean; variants?: Variant[] }
 interface Category { id: string; name: string; menuItems: Item[] }
 interface Plan { id: string; name: string; price: string; durationMinutes: number; isActive: boolean }
 interface Service { id: string; name: string; description: string | null; price: string; capacity: number; slotDurationMinutes: number; openingMinutes: number; closingMinutes: number; isBookable: boolean; plans?: Plan[] }
 interface Props { restaurant: Restaurant; categories: Category[]; services: Service[]; orderingEnabled: boolean; bookingEnabled: boolean; today: string }
 
 type CartLine = { menuItemId: string; variantId?: string | null; quantity: number };
+interface RemoteOrder {
+  id: string;
+  orderNumber: number;
+  status: string;
+  total: number;
+  deliveryAddress: string | null;
+  notes: string | null;
+  createdAt: string;
+  statusChangedAt: string;
+  orderItems: { menuItemName: string; variantName: string | null; quantity: number }[];
+}
 
 function discountedPrice(price: string, discountPercent?: number | null): number {
   const base = Number(price);
@@ -50,6 +61,8 @@ export default function RemoteCustomerClient({ restaurant, categories, services,
   const [guests, setGuests] = React.useState(1);
   const [bookingNote, setBookingNote] = React.useState("");
   const [bookingConfirmed, setBookingConfirmed] = React.useState<string | null>(null);
+  const [remoteOrders, setRemoteOrders] = React.useState<RemoteOrder[]>([]);
+  const [ordersLoading, setOrdersLoading] = React.useState(false);
   const orderRequestIdRef = React.useRef<string | null>(null);
   const bookingKeyRef = React.useRef<string | null>(null);
 
@@ -57,10 +70,41 @@ export default function RemoteCustomerClient({ restaurant, categories, services,
     setVerificationToken("");
     setCustomerName("");
     setCustomerPhone("");
+    setRemoteOrders([]);
     setChallengeSent(false);
     setCode("");
     try { window.sessionStorage.removeItem(storageKey); } catch { /* storage disabled */ }
   }, [storageKey]);
+
+  const loadOrders = React.useCallback(async (token: string) => {
+    if (!token) return;
+    setOrdersLoading(true);
+    try {
+      const qs = new URLSearchParams({ slug: restaurant.slug, verificationToken: token });
+      const res = await fetch(`/api/customer/remote/orders?${qs.toString()}`, { cache: "no-store" });
+      if (res.status === 401) { clearVerification(); return; }
+      if (res.ok) {
+        const data = await res.json();
+        setRemoteOrders(data.orders ?? []);
+      }
+    } catch { /* status polling is best-effort */ }
+    finally { setOrdersLoading(false); }
+  }, [restaurant.slug, clearVerification]);
+
+  React.useEffect(() => {
+    if (!verificationToken) return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadOrders(verificationToken);
+    });
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void loadOrders(verificationToken);
+    }, 20_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [verificationToken, loadOrders]);
 
   React.useEffect(() => {
     let active = true;
@@ -218,6 +262,7 @@ export default function RemoteCustomerClient({ restaurant, categories, services,
       setCart({});
       orderRequestIdRef.current = null;
       setOrderNotes("");
+      void loadOrders(verificationToken);
     } catch (error) {
       toast({ title: error instanceof Error ? error.message : "Could not place order", variant: "destructive" });
     } finally { setBusy(false); }
@@ -320,7 +365,12 @@ export default function RemoteCustomerClient({ restaurant, categories, services,
                   <article key={item.id} className="rounded-2xl border bg-card p-4 flex gap-3">
                     {item.imageUrl && <img src={item.imageUrl} alt="" className="w-20 h-20 object-cover rounded-xl shrink-0" />}
                     <div className="flex-1 min-w-0">
-                      <p className="font-semibold">{item.name}</p>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <p className="font-semibold">{item.name}</p>
+                        {item.isBestSeller && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#FEF3C7] text-[#B45309]">★ Best Seller</span>
+                        )}
+                      </div>
                       {item.description && <p className="text-sm text-muted-foreground mt-1">{item.description}</p>}
                       <p className="mt-2 font-medium">
                         {item.priceOnRequest ? "Price on request" : variants.length ? `From ${formatCurrency(Math.min(...variants.map((v) => itemPrice(item, v))), restaurant.currency)}` : formatCurrency(itemPrice(item), restaurant.currency)}
@@ -391,6 +441,44 @@ export default function RemoteCustomerClient({ restaurant, categories, services,
                 <Input placeholder="Delivery address (optional)" value={deliveryAddress} onChange={(e) => setDeliveryAddress(e.target.value)} maxLength={500} />
                 <Input placeholder="Order notes (optional)" value={orderNotes} onChange={(e) => setOrderNotes(e.target.value)} maxLength={500} />
                 <Button disabled={busy || cartCount === 0} onClick={() => void submitOrder()}>{busy ? "Submitting…" : "Place remote order"}</Button>
+              </div>
+            )}
+          </section>
+        )}
+
+        {verificationToken && (
+          <section className="rounded-2xl border bg-card p-5 space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <h2 className="font-semibold flex items-center gap-2"><Clock className="w-4 h-4 text-primary-text" /> My orders</h2>
+              <button
+                type="button"
+                onClick={() => void loadOrders(verificationToken)}
+                disabled={ordersLoading}
+                className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${ordersLoading ? "animate-spin" : ""}`} /> Refresh
+              </button>
+            </div>
+            {remoteOrders.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No remote orders yet.</p>
+            ) : (
+              <div className="space-y-2">
+                {remoteOrders.map((order) => (
+                  <div key={order.id} className="rounded-xl border px-3 py-2.5 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold">Order #{order.orderNumber}</span>
+                      <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-muted text-foreground">{order.status}</span>
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-1">
+                      {order.orderItems.map((li) => `${li.menuItemName}${li.variantName ? ` (${li.variantName})` : ""} ×${li.quantity}`).join(", ")}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5 text-xs text-muted-foreground">
+                      <span>{new Date(order.createdAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kathmandu" })}</span>
+                      <span className="font-semibold text-foreground">{formatCurrency(order.total, restaurant.currency)}</span>
+                    </div>
+                    {order.deliveryAddress && <p className="text-xs text-muted-foreground mt-1">Deliver to: {order.deliveryAddress}</p>}
+                  </div>
+                ))}
               </div>
             )}
           </section>

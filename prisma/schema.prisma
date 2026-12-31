@@ -173,6 +173,7 @@ model MenuItem {
   unitLabel           String?
   specifications      String?
   isFeatured          Boolean           @default(false)
+  isBestSeller        Boolean           @default(false)
   priceOnRequest      Boolean           @default(false)
   isDraft             Boolean           @default(false)
   price               Decimal           @db.Decimal(10, 2)

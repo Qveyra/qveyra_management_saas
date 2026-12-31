@@ -3,10 +3,19 @@ import { prisma } from "@/lib/prisma";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { enforceAdminApiFeature } from "@/lib/admin-api-guard";
+import { ACTIVE_BOOKING_STATUSES } from "@/lib/db";
 
 const updateSchema = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   type: z.enum(["ROOM", "POOL", "TABLE_GAME", "ADVENTURE", "OTHER"]).optional(),
+  bookingModel: z.enum([
+    "EXCLUSIVE_RESOURCE",
+    "SHARED_CAPACITY",
+    "APPOINTMENT",
+    "TICKET_SEAT",
+    "MULTI_DAY",
+    "SCHEDULED_SESSION",
+  ]).optional(),
   description: z.string().max(1000).nullable().optional(),
   price: z.coerce.number().min(0).optional(),
   imageUrl: z.string().trim().max(2048).nullable().optional().or(z.literal("")).refine(
@@ -15,6 +24,14 @@ const updateSchema = z.object({
   ),
   capacity: z.coerce.number().int().min(1).max(500).optional(),
   venueCount: z.coerce.number().int().min(1).max(100).optional(),
+  minQuantity: z.coerce.number().int().min(1).max(500).optional(),
+  maxQuantity: z.coerce.number().int().min(1).max(500).optional(),
+  minimumAdvanceMinutes: z.coerce.number().int().min(0).max(525600).optional(),
+  maximumAdvanceDays: z.coerce.number().int().min(1).max(3650).optional(),
+  bookingCutoffMinutes: z.coerce.number().int().min(0).max(1440).optional(),
+  bufferMinutes: z.coerce.number().int().min(0).max(1440).optional(),
+  allowSeatSelection: z.boolean().optional(),
+  seatsJson: z.array(z.string().trim().min(1).max(20)).optional(),
   slotDurationMinutes: z.coerce.number().int().min(30).max(1440).optional(),
   openingMinutes: z.coerce.number().int().min(0).max(1439).optional(),
   closingMinutes: z.coerce.number().int().min(1).max(1440).optional(),
@@ -42,6 +59,7 @@ export async function GET(
     where: { id, restaurantId },
     include: {
       plans: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+      resources: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
       _count: { select: { bookings: true } },
     },
   });
@@ -104,7 +122,7 @@ export async function DELETE(
   // in use. Completed/rejected/cancelled bookings stay in history with a service
   // name snapshot and a SET NULL foreign key, so unused services can be deleted.
   const activeBookings = await prisma.booking.count({
-    where: { serviceId: id, status: { in: ["PENDING", "ACCEPTED"] } },
+    where: { serviceId: id, status: { in: ACTIVE_BOOKING_STATUSES } },
   });
   if (activeBookings > 0) {
     return NextResponse.json(

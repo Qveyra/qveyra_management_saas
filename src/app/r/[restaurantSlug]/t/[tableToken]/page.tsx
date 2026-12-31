@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { getRestaurantBySlug, getTableByToken, getActiveSession, getPublicMenu, getBookableServices } from "@/lib/db";
-import { loadOperationalRestaurant, getEffectiveAccess, canOrder, canBook } from "@/lib/plans";
+import { loadOperationalRestaurant, isRestaurantOperational, getEffectiveAccess, canOrder, canBook } from "@/lib/plans";
 import CustomerMenu from "./CustomerMenu";
 import type { Metadata } from "next";
 
@@ -24,11 +24,12 @@ export default async function MenuPage({ params, searchParams }: Props) {
   const { restaurantSlug, tableToken } = await params;
   const { booked } = await searchParams;
 
-  // 1. Find restaurant
+  // 1. Find restaurant and lazily enforce subscription status
   const restaurant = await getRestaurantBySlug(restaurantSlug);
   if (!restaurant) notFound();
 
-  if (!restaurant.isActive) {
+  const op = await loadOperationalRestaurant(restaurant.id);
+  if (!op || !isRestaurantOperational(op)) {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center p-4 bg-muted">
         <div className="text-5xl mb-4">🔒</div>
@@ -61,13 +62,10 @@ export default async function MenuPage({ params, searchParams }: Props) {
 
   // 4. Fetch menu and resolve whether this plan allows QR ordering. Plans with
   //    ordering switched off are menu-only (view-only for guests).
-  const [categories, op] = await Promise.all([
-    getPublicMenu(restaurant.id),
-    loadOperationalRestaurant(restaurant.id),
-  ]);
-  const access = op ? await getEffectiveAccess(op) : null;
-  const orderingEnabled = access ? canOrder(access, restaurant.accountType) : false;
-  const bookingEnabled = access && op ? canBook(access, op.bookingsEnabled) : false;
+  const categories = await getPublicMenu(restaurant.id);
+  const access = await getEffectiveAccess(op);
+  const orderingEnabled = canOrder(access, restaurant.accountType);
+  const bookingEnabled = canBook(access, op.bookingsEnabled);
   const bookableServices = bookingEnabled ? await getBookableServices(restaurant.id) : [];
 
   return (

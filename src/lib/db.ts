@@ -4,7 +4,7 @@ import { isSessionCheckoutEligible } from "@/lib/session-math";
 import { businessDateOf } from "@/lib/business-date";
 import { createNotification } from "@/lib/notifications";
 import { bookingCompletionError, bookingElapsedMinutes, bookingWindowError, minutesToLabel } from "@/lib/booking-time";
-import { checkRangeCapacity, computeSlotOccupancy } from "@/lib/booking-occupancy";
+import { checkRangeCapacity, computeRangeConflicts, computeSlotOccupancy, type OccupancyBooking } from "@/lib/booking-occupancy";
 import { quoteEarlyFinishDiscount, type EarlyFinishQuote } from "@/lib/booking-pricing";
 import { getEffectiveAccess, isBookingOnlyMode } from "@/lib/plans";
 import { normalizePhone, phonesMatch } from "@/lib/phone";
@@ -195,12 +195,12 @@ export async function ensureTableSession(tableId: string, restaurantId: string) 
 export async function getPublicMenu(restaurantId: string) {
   return prisma.category.findMany({
     where: { restaurantId, isActive: true },
-    orderBy: { createdAt: "asc" },
+    orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
     include: {
       menuItems: {
         where: { restaurantId, isAvailable: true, isDraft: false },
-        orderBy: { createdAt: "asc" },
-        include: { variants: { where: { isAvailable: true }, orderBy: { createdAt: "asc" } } },
+        orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+        include: { variants: { where: { isAvailable: true }, orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] } },
       },
     },
   });
@@ -243,6 +243,14 @@ class PriceOnRequestError extends Error {
   }
 }
 
+class UnavailableItemsError extends Error {
+  readonly code = "UNAVAILABLE_ITEM";
+
+  constructor(message = "One or more items are unavailable or invalid.") {
+    super(message);
+  }
+}
+
 /**
  * Resolve menu items/variants (tenant-safe), apply server-side pricing and
  * build OrderItem create rows. Shared by the customer and waiter order paths so
@@ -260,7 +268,7 @@ async function buildOrderItems(restaurantId: string, items: NewOrderInputItem[],
   });
 
   if (!menuItems.length || menuItems.length !== menuItemIds.length) {
-    throw new Error("One or more items are unavailable or invalid.");
+    throw new UnavailableItemsError();
   }
 
   const menuItemMap = new Map(menuItems.map((m) => [m.id, m]));
@@ -274,13 +282,13 @@ async function buildOrderItems(restaurantId: string, items: NewOrderInputItem[],
 
   const builds = items.map((item) => {
     const menuItem = menuItemMap.get(item.menuItemId);
-    if (!menuItem) throw new Error("One or more items are unavailable or invalid.");
+    if (!menuItem) throw new UnavailableItemsError();
     if (menuItem.priceOnRequest) {
       throw new PriceOnRequestError();
     }
     const variant = item.variantId ? variantMap.get(item.variantId) : undefined;
     if (item.variantId && (!variant || variant.menuItemId !== menuItem.id)) {
-      throw new Error("One or more item variants are unavailable or invalid.");
+      throw new UnavailableItemsError("One or more item variants are unavailable or invalid.");
     }
     const basePrice = variant?.price ?? menuItem.price;
     const discountMultiplier = new Prisma.Decimal(100 - menuItem.discountPercent).div(100);
@@ -660,13 +668,6 @@ async function findOrderItemInTx(tx: TxClient, itemId: string, restaurantId: str
   await lockOrderForUpdate(tx, rows[0].orderId, restaurantId);
   return tx.orderItem.findUnique({
     where: { id: itemId },
-    ...ORDER_ITEM_WITH_CONTEXT,
-  });
-}
-
-async function findOrderItem(itemId: string, restaurantId: string) {
-  return prisma.orderItem.findFirst({
-    where: { id: itemId, order: { restaurantId } },
     ...ORDER_ITEM_WITH_CONTEXT,
   });
 }
@@ -1137,17 +1138,26 @@ export async function getDashboardStats(restaurantId: string) {
 
 // ─── Booking queries ──────────────────────────────────────────────────────────
 
+export const ACTIVE_BOOKING_STATUSES: BookingStatus[] = [
+  "PENDING",
+  "ACCEPTED",
+  "CHECKED_IN",
+  "IN_PROGRESS",
+];
+
 export interface BookableSlot {
   startMinutes: number;
   endMinutes: number;
   startLabel: string;
   endLabel: string;
-  /** Venues occupied by PENDING/ACCEPTED bookings overlapping this slot. */
+  /** Venues occupied by active bookings overlapping this slot. */
   bookedVenues: number;
   venueCount: number;
   remainingVenues: number;
   bookedGuests: number;
   maxGuests: number;
+  busyResourceIds: string[];
+  takenSeats: string[];
   isFull: boolean;
   isPast: boolean;
 }
@@ -1167,6 +1177,14 @@ export interface SlotAvailability {
     ruleEn: string;
     ruleNep: string;
   };
+  resources?: Array<{ id: string; name: string; capacity: number }>;
+  allowSeatSelection?: boolean;
+  seatsJson?: unknown;
+  bookingModel?: string;
+  minQuantity?: number;
+  maxQuantity?: number;
+  bufferMinutes?: number;
+  rangeConflicts?: { busyResourceIds: string[]; takenSeats: string[] };
 }
 
 /** Active services visible on the customer app (bookable + info-only). */
@@ -1176,6 +1194,10 @@ export async function getBookableServices(restaurantId: string) {
     orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
     include: {
       plans: {
+        where: { isActive: true },
+        orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+      },
+      resources: {
         where: { isActive: true },
         orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
       },
@@ -1190,6 +1212,7 @@ export async function getAdminBookableServices(restaurantId: string) {
     orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
     include: {
       plans: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+      resources: { orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
       _count: { select: { bookings: true } },
     },
   });
@@ -1203,8 +1226,67 @@ export async function getBookableServiceById(serviceId: string, restaurantId: st
         where: { isActive: true },
         orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
       },
+      resources: {
+        where: { isActive: true },
+        orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+      },
     },
   });
+}
+
+async function loadOccupyingForService(
+  client: DbClient,
+  serviceId: string,
+  maxBookingDate: string,
+  excludeHoldSessionKey?: string | null
+): Promise<OccupancyBooking[]> {
+  const now = new Date();
+  const [bookings, holds] = await Promise.all([
+    client.booking.findMany({
+      where: {
+        serviceId,
+        status: { in: ACTIVE_BOOKING_STATUSES },
+        bookingDate: { lte: maxBookingDate },
+      },
+      select: {
+        id: true,
+        bookingDate: true,
+        startMinutes: true,
+        durationMinutes: true,
+        endDate: true,
+        endMinutes: true,
+        guests: true,
+        selectedResourceId: true,
+        seatNumbers: true,
+      },
+    }),
+    client.bookingHold.findMany({
+      where: {
+        serviceId,
+        expiresAt: { gt: now },
+        ...(excludeHoldSessionKey ? { sessionKey: { not: excludeHoldSessionKey } } : {}),
+      },
+      select: {
+        bookingDate: true,
+        startMinutes: true,
+        durationMinutes: true,
+        quantity: true,
+        selectedResourceId: true,
+        seatNumbers: true,
+      },
+    }),
+  ]);
+  return [
+    ...bookings,
+    ...holds.map((h) => ({
+      bookingDate: h.bookingDate,
+      startMinutes: h.startMinutes,
+      durationMinutes: h.durationMinutes,
+      guests: h.quantity,
+      selectedResourceId: h.selectedResourceId,
+      seatNumbers: h.seatNumbers,
+    })),
+  ];
 }
 
 /**
@@ -1216,11 +1298,25 @@ export async function getBookableServiceById(serviceId: string, restaurantId: st
 export async function getBookableSlots(
   serviceId: string,
   restaurantId: string,
-  bookingDate: string
+  bookingDate: string,
+  options?: {
+    startMinutes?: number;
+    durationMinutes?: number;
+    endDate?: string | null;
+    endMinutes?: number | null;
+    excludeHoldSessionKey?: string | null;
+  }
 ): Promise<SlotAvailability | null> {
   const [service, restaurant] = await Promise.all([
     prisma.bookableService.findFirst({
       where: { id: serviceId, restaurantId, isActive: true },
+      include: {
+        resources: {
+          where: { isActive: true },
+          orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }],
+          select: { id: true, name: true, capacity: true, isActive: true },
+        },
+      },
     }),
     prisma.restaurant.findUnique({
       where: { id: restaurantId },
@@ -1231,29 +1327,49 @@ export async function getBookableSlots(
   // Information-only services are shown for display but have no slots.
   if (!service.isBookable) return null;
 
-  // Include prior reservations because a multi-day stay may overlap this date.
-  const existing = await prisma.booking.findMany({
-    where: {
-      serviceId,
-      status: { in: ["PENDING", "ACCEPTED"] },
-      bookingDate: { lte: bookingDate },
-    },
-    select: { bookingDate: true, startMinutes: true, durationMinutes: true, guests: true },
-  });
+  const existing = await loadOccupyingForService(
+    prisma,
+    serviceId,
+    options?.endDate ?? bookingDate,
+    options?.excludeHoldSessionKey
+  );
 
-  return computeSlotOccupancy({
+  const occupancy = computeSlotOccupancy({
     service,
     bookings: existing,
     bookingDate,
     accountType: restaurant?.accountType ?? null,
   });
+
+  const rangeConflicts =
+    options?.startMinutes != null && options?.durationMinutes != null
+      ? computeRangeConflicts({
+          service,
+          bookings: existing,
+          bookingDate,
+          startMinutes: options.startMinutes,
+          durationMinutes: options.durationMinutes,
+          endDate: options.endDate,
+          endMinutes: options.endMinutes,
+        })
+      : undefined;
+
+  return {
+    ...occupancy,
+    resources: service.resources.map((r) => ({ id: r.id, name: r.name, capacity: r.capacity })),
+    allowSeatSelection: service.allowSeatSelection,
+    seatsJson: service.seatsJson,
+    bookingModel: service.bookingModel,
+    minQuantity: service.minQuantity,
+    maxQuantity: service.maxQuantity,
+    bufferMinutes: service.bufferMinutes,
+    ...(rangeConflicts ? { rangeConflicts } : {}),
+  };
 }
 
 /**
  * Check a customer-picked start/end range against the service's bookable hours
- * and remaining venue capacity. The customer form accepts any custom times, so
- * this is the single place that decides whether that range is actually bookable
- * and returns a calm, user-facing message when it is not.
+ * and remaining venue/resource/seat capacity.
  */
 export async function checkBookingTimeAvailable(input: {
   restaurantId: string;
@@ -1261,22 +1377,36 @@ export async function checkBookingTimeAvailable(input: {
   bookingDate: string;
   startMinutes: number;
   durationMinutes: number;
+  endDate?: string | null;
+  endMinutes?: number | null;
   guests?: number;
+  selectedResourceId?: string | null;
+  seatNumbers?: string[];
+  holdSessionKey?: string | null;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   const service = await prisma.bookableService.findFirst({
     where: { id: input.serviceId, restaurantId: input.restaurantId, isActive: true },
     select: {
       type: true,
+      bookingModel: true,
       isBookable: true,
       capacity: true,
       openingMinutes: true,
       closingMinutes: true,
       venueCount: true,
+      minQuantity: true,
+      maxQuantity: true,
       slotDurationMinutes: true,
       minimumAdvanceMinutes: true,
       maximumAdvanceDays: true,
       bookingCutoffMinutes: true,
       bufferMinutes: true,
+      allowSeatSelection: true,
+      seatsJson: true,
+      resources: {
+        where: { isActive: true },
+        select: { id: true, name: true, capacity: true, isActive: true },
+      },
     },
   });
   if (!service) return { ok: false, error: "This service is not available for booking." };
@@ -1299,7 +1429,8 @@ export async function checkBookingTimeAvailable(input: {
     !Number.isFinite(input.startMinutes) ||
     !Number.isFinite(endMinutes) ||
     input.durationMinutes <= 0 ||
-    (input.durationMinutes < 1440 &&
+    (!input.endDate &&
+      input.durationMinutes < 1440 &&
       (input.startMinutes < service.openingMinutes || endMinutes > service.closingMinutes))
   ) {
     return {
@@ -1308,14 +1439,12 @@ export async function checkBookingTimeAvailable(input: {
     };
   }
 
-  const existing = await prisma.booking.findMany({
-    where: {
-      serviceId: input.serviceId,
-      status: { in: ["PENDING", "ACCEPTED"] },
-      bookingDate: { lte: input.bookingDate },
-    },
-    select: { bookingDate: true, startMinutes: true, durationMinutes: true, guests: true },
-  });
+  const existing = await loadOccupyingForService(
+    prisma,
+    input.serviceId,
+    input.endDate ?? input.bookingDate,
+    input.holdSessionKey
+  );
 
   return checkRangeCapacity({
     service,
@@ -1323,11 +1452,15 @@ export async function checkBookingTimeAvailable(input: {
     bookingDate: input.bookingDate,
     startMinutes: input.startMinutes,
     durationMinutes: input.durationMinutes,
+    endDate: input.endDate,
+    endMinutes: input.endMinutes,
     guests: input.guests ?? 1,
+    selectedResourceId: input.selectedResourceId,
+    seatNumbers: input.seatNumbers,
   });
 }
 
-/** Create a booking with race-safe capacity check inside a transaction. */
+/** Create a booking with race-safe capacity, resource, seat, and hold enforcement. */
 export async function createBooking(input: {
   restaurantId: string;
   serviceId: string;
@@ -1340,28 +1473,27 @@ export async function createBooking(input: {
   bookingDate: string;
   startMinutes: number;
   durationMinutes: number;
+  endDate?: string | null;
+  endMinutes?: number | null;
   guests?: number;
   planId?: string | null;
   idempotencyKey?: string | null;
   selectedResourceId?: string | null;
   seatNumbers?: string[];
+  holdSessionKey?: string | null;
+  initialStatus?: BookingStatus;
 }): Promise<{ ok: true; bookingId: string } | { ok: false; error: string }> {
   const service = await prisma.bookableService.findFirst({
     where: { id: input.serviceId, restaurantId: input.restaurantId, isActive: true },
-    include: { plans: true },
+    include: {
+      plans: true,
+      resources: { where: { isActive: true }, orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+    },
   });
   if (!service) return { ok: false, error: "Service not found or unavailable" };
   if (!service.isBookable) {
     return { ok: false, error: "This service is information-only and cannot be booked online" };
   }
-  if (input.idempotencyKey) {
-    const existing = await prisma.booking.findFirst({
-      where: { restaurantId: input.restaurantId, idempotencyKey: input.idempotencyKey },
-      select: { id: true },
-    });
-    if (existing) return { ok: true, bookingId: existing.id };
-  }
-
   const restaurant = await prisma.restaurant.findUnique({
     where: { id: input.restaurantId },
     select: {
@@ -1385,12 +1517,35 @@ export async function createBooking(input: {
     if (!plan) return { ok: false, error: "Selected plan is not available" };
   }
 
-  // The plan is authoritative for duration and amount when one is selected.
-  const durationMinutes = plan ? plan.durationMinutes : input.durationMinutes;
-  const amount = plan ? plan.price : service.price;
+  // Multi-day date range (e.g. Resort check-in -> check-out).
+  let durationMinutes = plan ? plan.durationMinutes : input.durationMinutes;
+  const endDate = input.endDate ?? null;
+  let endMinutes = input.endMinutes ?? null;
+  if (endDate && !plan) {
+    const startMs = Date.UTC(
+      Number(input.bookingDate.slice(0, 4)),
+      Number(input.bookingDate.slice(5, 7)) - 1,
+      Number(input.bookingDate.slice(8, 10))
+    ) + input.startMinutes * 60_000;
+    const resolvedEndMinutes = endMinutes ?? input.startMinutes;
+    const endMs = Date.UTC(
+      Number(endDate.slice(0, 4)),
+      Number(endDate.slice(5, 7)) - 1,
+      Number(endDate.slice(8, 10))
+    ) + resolvedEndMinutes * 60_000;
+    if (endMs <= startMs) {
+      return { ok: false, error: "Check-out date/time must be after check-in." };
+    }
+    durationMinutes = Math.round((endMs - startMs) / 60_000);
+    endMinutes = resolvedEndMinutes;
+  }
 
-  // Only explicit membership plans may span multiple days.
-  if (!plan && durationMinutes > 1440) {
+  // For multi-day room bookings, scale nightly rate by nights if no plan overrides it.
+  const nights = endDate && !plan ? Math.max(1, Math.ceil(durationMinutes / 1440)) : 1;
+  const amount = plan ? plan.price : new Prisma.Decimal(service.price).mul(nights);
+
+  // Only explicit membership plans or multi-day `endDate` bookings may span multiple days.
+  if (!plan && !endDate && durationMinutes > 1440) {
     return { ok: false, error: "Invalid slot" };
   }
   if (durationMinutes <= 0 || input.startMinutes < 0 || input.startMinutes >= 1440) {
@@ -1403,14 +1558,14 @@ export async function createBooking(input: {
     maximumAdvanceDays: service.maximumAdvanceDays,
   });
   if (windowError) return { ok: false, error: windowError };
-  // Hourly / same-day services must fit inside the day. Multi-day membership
-  // plans intentionally extend past the day boundary.
-  if (durationMinutes <= 1440 && input.startMinutes + durationMinutes > 1440) {
+  // Hourly / same-day services must fit inside the day. Multi-day plans or
+  // explicit endDate stays intentionally extend past the day boundary.
+  if (!endDate && durationMinutes <= 1440 && input.startMinutes + durationMinutes > 1440) {
     return { ok: false, error: "Invalid slot" };
   }
   // Custom start/end times must fall inside the service's bookable hours.
-  // A full-day membership is exempt because it intentionally spans the day.
   if (
+    !endDate &&
     durationMinutes < 1440 &&
     (input.startMinutes < service.openingMinutes ||
       input.startMinutes + durationMinutes > service.closingMinutes)
@@ -1421,35 +1576,53 @@ export async function createBooking(input: {
     };
   }
 
-  return prisma.$transaction(async (tx) => {
-    // Serialize all reservations for this service. Multi-day reservations that
-    // start on different dates can still overlap, so a per-day lock is unsafe.
-    // $executeRaw, not $queryRaw: pg_advisory_xact_lock returns void and Prisma
-    // cannot deserialize a void column from a raw SELECT.
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`booking:${input.serviceId}`}))`;
+  const normalizedSeats = Array.from(
+    new Set((input.seatNumbers ?? []).map((s) => s.trim()).filter(Boolean))
+  );
 
-    const transactionWindowError = bookingWindowError({ bookingDate: input.bookingDate, startMinutes: input.startMinutes });
+  try {
+    return await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`booking:${input.serviceId}`}))`;
+
+      // Idempotency check runs under the service lock so two concurrent
+      // requests with the same key return the same booking instead of racing
+      // into the unique index.
+      if (input.idempotencyKey) {
+        const existing = await tx.booking.findFirst({
+          where: { restaurantId: input.restaurantId, idempotencyKey: input.idempotencyKey },
+          select: { id: true },
+        });
+        if (existing) return { ok: true as const, bookingId: existing.id };
+      }
+
+      const transactionWindowError = bookingWindowError({
+      bookingDate: input.bookingDate,
+      startMinutes: input.startMinutes,
+      minimumAdvanceMinutes: service.minimumAdvanceMinutes + service.bookingCutoffMinutes,
+      maximumAdvanceDays: service.maximumAdvanceDays,
+    });
     if (transactionWindowError) return { ok: false as const, error: transactionWindowError };
 
-    {
-      const existing = await tx.booking.findMany({
-        where: {
-          serviceId: input.serviceId,
-          status: { in: ["PENDING", "ACCEPTED"] },
-          bookingDate: { lte: input.bookingDate },
-        },
-        select: { bookingDate: true, startMinutes: true, durationMinutes: true, guests: true },
-      });
-      const capacityCheck = checkRangeCapacity({
-        service,
-        bookings: existing,
-        bookingDate: input.bookingDate,
-        startMinutes: input.startMinutes,
-        durationMinutes,
-        guests: input.guests ?? 1,
-      });
-      if (!capacityCheck.ok) return { ok: false as const, error: capacityCheck.error };
-    }
+    const existing = await loadOccupyingForService(
+      tx,
+      input.serviceId,
+      endDate ?? input.bookingDate,
+      input.holdSessionKey
+    );
+
+    const capacityCheck = checkRangeCapacity({
+      service,
+      bookings: existing,
+      bookingDate: input.bookingDate,
+      startMinutes: input.startMinutes,
+      durationMinutes,
+      endDate,
+      endMinutes,
+      guests: input.guests ?? 1,
+      selectedResourceId: input.selectedResourceId,
+      seatNumbers: normalizedSeats,
+    });
+    if (!capacityCheck.ok) return { ok: false as const, error: capacityCheck.error };
 
     const booking = await tx.booking.create({
       data: {
@@ -1459,54 +1632,237 @@ export async function createBooking(input: {
         tableSessionId: input.tableSessionId ?? null,
         customerId: input.customerId ?? null,
         source: input.source ?? "CUSTOMER",
+        status: input.initialStatus ?? "PENDING",
         contactName: input.contactName,
         contactPhone: input.contactPhone,
         note: input.note ?? null,
         bookingDate: input.bookingDate,
         startMinutes: input.startMinutes,
         durationMinutes,
+        endDate,
+        endMinutes,
         guests: input.guests ?? 1,
         planId: plan?.id ?? null,
         planName: plan?.name ?? null,
         amount,
         idempotencyKey: input.idempotencyKey?.trim() || null,
         selectedResourceId: input.selectedResourceId ?? null,
-        seatNumbers: input.seatNumbers ?? [],
+        seatNumbers: normalizedSeats,
       },
       select: { id: true },
     });
 
-    const lang = restaurant?.language ?? "EN";
+    if (input.holdSessionKey) {
+      await tx.bookingHold.deleteMany({
+        where: { sessionKey: input.holdSessionKey, restaurantId: input.restaurantId },
+      });
+    }
+
+    if (input.source !== "ADMIN") {
+      const lang = restaurant?.language ?? "EN";
+      await createNotification(
+        {
+          restaurantId: input.restaurantId,
+          type: "NEW_BOOKING",
+          title: newBookingTitle(lang, input.contactName),
+          message: newBookingMessage(
+            lang,
+            service.name,
+            input.bookingDate,
+            input.startMinutes,
+            durationMinutes,
+            input.guests,
+            plan?.name
+          ),
+          link: bookingNotificationLink,
+        },
+        tx
+      );
+    }
+
+      return { ok: true as const, bookingId: booking.id };
+    });
+  } catch (error) {
+    // A concurrent request holding a different service lock can still hit the
+    // unique idempotency index; resolve to the already-created booking.
+    if (
+      input.idempotencyKey &&
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      const existing = await prisma.booking.findFirst({
+        where: { restaurantId: input.restaurantId, idempotencyKey: input.idempotencyKey },
+        select: { id: true },
+      });
+      if (existing) return { ok: true, bookingId: existing.id };
+    }
+    throw error;
+  }
+}
+
+/**
+ * Reschedule an active booking with full conflict/resource/seat validation.
+ */
+export async function rescheduleBooking(input: {
+  bookingId: string;
+  restaurantId: string;
+  bookingDate: string;
+  startMinutes: number;
+  durationMinutes: number;
+  endDate?: string | null;
+  endMinutes?: number | null;
+  guests?: number;
+  selectedResourceId?: string | null;
+  seatNumbers?: string[];
+  note?: string | null;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const existing = await prisma.booking.findFirst({
+    where: { id: input.bookingId, restaurantId: input.restaurantId },
+    select: {
+      id: true,
+      serviceId: true,
+      status: true,
+      guests: true,
+      selectedResourceId: true,
+      seatNumbers: true,
+      note: true,
+      bookingDate: true,
+      startMinutes: true,
+      durationMinutes: true,
+      endDate: true,
+      endMinutes: true,
+      planId: true,
+      amount: true,
+      contactName: true,
+    },
+  });
+  if (!existing) return { ok: false, error: "Booking not found" };
+  if (!["PENDING", "ACCEPTED", "CHECKED_IN"].includes(existing.status)) {
+    return { ok: false, error: "Only pending, confirmed, or checked-in bookings can be rescheduled." };
+  }
+  if (!existing.serviceId) {
+    return { ok: false, error: "Cannot reschedule a booking whose service was deleted." };
+  }
+
+  const service = await prisma.bookableService.findFirst({
+    where: { id: existing.serviceId, restaurantId: input.restaurantId, isActive: true },
+    include: {
+      resources: { where: { isActive: true }, orderBy: [{ sortOrder: "asc" }, { createdAt: "asc" }] },
+    },
+  });
+  if (!service) return { ok: false, error: "Service not found or inactive." };
+
+  const windowError = bookingWindowError({
+    bookingDate: input.bookingDate,
+    startMinutes: input.startMinutes,
+    minimumAdvanceMinutes: 0,
+    maximumAdvanceDays: service.maximumAdvanceDays,
+  });
+  if (windowError) return { ok: false, error: windowError };
+
+  const endDate = input.endDate ?? null;
+  let endMinutes = input.endMinutes ?? null;
+  let durationMinutes = input.durationMinutes;
+  if (endDate) {
+    if (endDate <= input.bookingDate) {
+      return { ok: false, error: "End date must be after the start date." };
+    }
+    const startMs = Date.UTC(
+      Number(input.bookingDate.slice(0, 4)),
+      Number(input.bookingDate.slice(5, 7)) - 1,
+      Number(input.bookingDate.slice(8, 10))
+    ) + input.startMinutes * 60_000;
+    const resolvedEndMinutes = endMinutes ?? input.startMinutes;
+    const endMs = Date.UTC(
+      Number(endDate.slice(0, 4)),
+      Number(endDate.slice(5, 7)) - 1,
+      Number(endDate.slice(8, 10))
+    ) + resolvedEndMinutes * 60_000;
+    if (endMs <= startMs) return { ok: false, error: "End date/time must be after start date/time." };
+    durationMinutes = Math.round((endMs - startMs) / 60_000);
+    endMinutes = resolvedEndMinutes;
+  }
+
+  if (
+    !endDate &&
+    durationMinutes < 1440 &&
+    (input.startMinutes < service.openingMinutes ||
+      input.startMinutes + durationMinutes > service.closingMinutes)
+  ) {
+    return {
+      ok: false,
+      error: `Choose a time inside available hours (${minutesToLabel(service.openingMinutes)}–${minutesToLabel(service.closingMinutes)}).`,
+    };
+  }
+
+  // Membership plans keep their fixed price; multi-day standard bookings are
+  // repriced by nightly rate when the range changes.
+  const nights = endDate ? Math.max(1, Math.ceil(durationMinutes / 1440)) : 1;
+  const amount = existing.planId
+    ? existing.amount
+    : new Prisma.Decimal(service.price).mul(nights);
+
+  const guests = input.guests ?? existing.guests;
+  const selectedResourceId =
+    input.selectedResourceId !== undefined ? input.selectedResourceId : existing.selectedResourceId;
+  const seatNumbers = input.seatNumbers ?? existing.seatNumbers;
+
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`booking:${service.id}`}))`;
+
+    const occupying = await loadOccupyingForService(
+      tx,
+      service.id,
+      endDate ?? input.bookingDate
+    );
+    const check = checkRangeCapacity({
+      service,
+      bookings: occupying,
+      bookingDate: input.bookingDate,
+      startMinutes: input.startMinutes,
+      durationMinutes,
+      endDate,
+      endMinutes,
+      guests,
+      selectedResourceId,
+      seatNumbers,
+      excludeBookingId: existing.id,
+    });
+    if (!check.ok) return { ok: false as const, error: check.error };
+
+    await tx.booking.update({
+      where: { id: existing.id },
+      data: {
+        bookingDate: input.bookingDate,
+        startMinutes: input.startMinutes,
+        durationMinutes,
+        endDate,
+        endMinutes,
+        amount,
+        guests,
+        selectedResourceId: selectedResourceId ?? null,
+        seatNumbers,
+        ...(input.note !== undefined ? { note: input.note?.trim() || null } : {}),
+      },
+    });
+
     await createNotification(
       {
         restaurantId: input.restaurantId,
         type: "NEW_BOOKING",
-        title: newBookingTitle(lang, input.contactName),
-        message: newBookingMessage(
-          lang,
-          service.name,
-          input.bookingDate,
-          input.startMinutes,
-          durationMinutes,
-          input.guests,
-          plan?.name
-        ),
-        link: bookingNotificationLink,
+        title: `Booking rescheduled · ${existing.contactName}`,
+        message: `${service.name} moved to ${input.bookingDate} at ${minutesToLabel(input.startMinutes)}${endDate ? ` (until ${endDate})` : ""}.`,
+        link: "/admin/bookings",
       },
       tx
     );
 
-    return { ok: true as const, bookingId: booking.id };
+    return { ok: true as const };
   });
 }
 
 /**
  * Owner actions on a booking, with tenant isolation.
- *
- * Cancelled/rejected bookings record no revenue. Completing a booking records
- * the full amount by default; when a booking ends early the admin can choose
- * `chargeMode: "EARLY_DISCOUNT"` with `usedMinutes`, which discounts half of
- * the unused-time amount (see `quoteEarlyFinishDiscount`).
  */
 export async function updateBookingStatus(
   bookingId: string,
@@ -1516,6 +1872,7 @@ export async function updateBookingStatus(
     chargeMode?: "FULL" | "EARLY_DISCOUNT";
     usedMinutes?: number;
     earlyCheckout?: boolean;
+    paymentMethod?: PaymentMethod;
     actorId?: string;
     cancellationReason?: string;
   }
@@ -1525,7 +1882,7 @@ export async function updateBookingStatus(
     ACCEPTED: ["CHECKED_IN", "IN_PROGRESS", "REJECTED", "COMPLETED", "CANCELLED", "NO_SHOW"],
     CHECKED_IN: ["IN_PROGRESS", "EARLY_CHECKOUT", "COMPLETED", "CANCELLED", "NO_SHOW"],
     IN_PROGRESS: ["EARLY_CHECKOUT", "COMPLETED", "CANCELLED", "NO_SHOW"],
-    EARLY_CHECKOUT: [],
+    EARLY_CHECKOUT: ["COMPLETED"],
     NO_SHOW: [],
     REJECTED: [],
     COMPLETED: [],
@@ -1556,7 +1913,7 @@ export async function updateBookingStatus(
       startMinutes: existing.startMinutes,
       durationMinutes: existing.durationMinutes,
       now,
-      earlyCheckout: options?.earlyCheckout,
+      earlyCheckout: options?.earlyCheckout || existing.status === "EARLY_CHECKOUT",
     });
     if (completionError) return { ok: false, error: completionError };
     const total = Number(existing.amount ?? 0);
@@ -1565,7 +1922,6 @@ export async function updateBookingStatus(
       quote = quoteEarlyFinishDiscount({
         totalAmount: total,
         durationMinutes: existing.durationMinutes,
-        // The server clock is authoritative; never trust client supplied usage.
         usedMinutes: Math.min(existing.durationMinutes, Math.max(0, elapsedMinutes)),
       });
       if (!quote) {
@@ -1574,29 +1930,30 @@ export async function updateBookingStatus(
     }
     const payable = quote ? quote.payableAmount : total;
     const paidAt = new Date();
+    const method = options?.paymentMethod ?? "CASH";
     await prisma.$transaction(async (tx) => {
       await tx.booking.update({
         where: { id: bookingId },
         data: {
           status,
           paidAt,
+          completedAt: paidAt,
+          ...(options?.earlyCheckout ? { earlyCheckoutAt: paidAt, earlyCheckoutBy: options.actorId ?? null } : {}),
           chargedAmount: total > 0 ? payable : null,
           discountAmount: quote?.discountAmount ?? null,
           discountPercent: quote?.discountPercent ?? null,
         },
       });
-      // A completed booking represents money collected at the counter; only
-      // bookings with a priced plan/service contribute to revenue. Cancelled and
-      // rejected bookings never create a Payment record.
       if (payable > 0) {
         await tx.payment.upsert({
           where: { bookingId },
-          update: { amount: payable, paidAt, businessDate: businessDateOf(paidAt) },
+          update: { amount: payable, method, paidAt, businessDate: businessDateOf(paidAt) },
           create: {
             restaurantId,
             type: "BOOKING",
             bookingId,
             amount: payable,
+            method,
             paidAt,
             businessDate: businessDateOf(paidAt),
           },
@@ -1604,6 +1961,14 @@ export async function updateBookingStatus(
       }
     });
     return { ok: true, ...(quote ? { quote } : {}) };
+  }
+
+  if (status === "CHECKED_IN") {
+    await prisma.booking.update({
+      where: { id: bookingId },
+      data: { status: "CHECKED_IN", checkedInAt: new Date() },
+    });
+    return { ok: true };
   }
 
   if (status === "EARLY_CHECKOUT") {
@@ -1648,26 +2013,44 @@ export async function updateBookingStatus(
   return { ok: true };
 }
 
-export async function getAdminBookings(restaurantId: string, bookingDate?: string) {
+export async function getAdminBookings(
+  restaurantId: string,
+  bookingDate?: string,
+  dateRange?: { from: string; to: string }
+) {
   return prisma.booking.findMany({
-    where: { restaurantId, ...(bookingDate ? { bookingDate } : {}) },
-    orderBy: [{ bookingDate: "desc" }, { startMinutes: "asc" }, { createdAt: "asc" }],
+    where: {
+      restaurantId,
+      ...(dateRange
+        ? { bookingDate: { gte: dateRange.from, lte: dateRange.to } }
+        : bookingDate
+          ? { bookingDate }
+          : {}),
+    },
+    orderBy: [{ bookingDate: "asc" }, { startMinutes: "asc" }, { createdAt: "asc" }],
     include: {
-      service: { select: { name: true, type: true } },
-      customer: { select: { name: true, phone: true } },
+      service: { select: { name: true, type: true, bookingModel: true } },
+      customer: { select: { id: true, name: true, phone: true } },
+      selectedResource: { select: { id: true, name: true } },
+      payment: { select: { id: true, amount: true, method: true, paidAt: true } },
     },
     take: 500,
   });
 }
 
-/** Accepted bookings that haven't been marked paid/completed yet (all dates). */
+/** Active bookings that haven't been marked paid/completed yet (all dates). */
 export async function getAwaitingPaymentBookings(restaurantId: string) {
   return prisma.booking.findMany({
-    where: { restaurantId, status: "ACCEPTED" },
+    where: {
+      restaurantId,
+      status: { in: ["ACCEPTED", "CHECKED_IN", "IN_PROGRESS", "EARLY_CHECKOUT"] },
+    },
     orderBy: [{ bookingDate: "asc" }, { startMinutes: "asc" }, { createdAt: "asc" }],
     include: {
-      service: { select: { name: true, type: true } },
-      customer: { select: { name: true, phone: true } },
+      service: { select: { name: true, type: true, bookingModel: true } },
+      customer: { select: { id: true, name: true, phone: true } },
+      selectedResource: { select: { id: true, name: true } },
+      payment: { select: { id: true, amount: true, method: true, paidAt: true } },
     },
     take: 500,
   });

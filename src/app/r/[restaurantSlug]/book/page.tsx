@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { getRestaurantBySlug, getBookableServices } from "@/lib/db";
-import { getEffectiveAccess, hasFeature } from "@/lib/plans";
+import { getEffectiveAccess, hasFeature, isRestaurantOperational, loadOperationalRestaurant } from "@/lib/plans";
 import BookClient from "../t/[tableToken]/book/BookClient";
 import { validBrandColor } from "@/lib/brand";
 import type { Metadata } from "next";
@@ -24,11 +24,13 @@ export default async function PublicBookPage({ params, searchParams }: Props) {
 
   const restaurant = await getRestaurantBySlug(restaurantSlug);
   if (!restaurant) notFound();
+  const op = await loadOperationalRestaurant(restaurant.id);
+  if (!op || !isRestaurantOperational(op)) notFound();
 
-  const access = await getEffectiveAccess(restaurant);
+  const access = await getEffectiveAccess(op);
   const planHasBookings = hasFeature(access, "bookings");
   const services = planHasBookings ? await getBookableServices(restaurant.id) : [];
-  const enabled = restaurant.bookingsEnabled && planHasBookings;
+  const enabled = op.bookingsEnabled && planHasBookings;
   // When every service is information-only, show the catalogue in view-only mode.
   const readOnly = enabled && services.length > 0 && services.every((s) => !s.isBookable);
   const initialServiceId = serviceParam && services.some((s) => s.id === serviceParam) ? serviceParam : null;

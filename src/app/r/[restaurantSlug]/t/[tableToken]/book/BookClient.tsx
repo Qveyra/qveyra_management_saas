@@ -26,20 +26,33 @@ interface ServicePlan {
   isActive: boolean;
 }
 
+interface ServiceResource {
+  id: string;
+  name: string;
+  capacity: number;
+}
+
 interface Service {
   id: string;
   name: string;
   type: "ROOM" | "POOL" | "TABLE_GAME" | "ADVENTURE" | "OTHER";
+  bookingModel?: string;
   description: string | null;
   price: string;
   imageUrl: string | null;
   capacity: number;
   venueCount: number;
+  minQuantity?: number;
+  maxQuantity?: number;
+  bufferMinutes?: number;
+  allowSeatSelection?: boolean;
+  seatsJson?: string[] | null;
   slotDurationMinutes: number;
   openingMinutes: number;
   closingMinutes: number;
   isBookable: boolean;
   plans?: ServicePlan[];
+  resources?: ServiceResource[];
 }
 
 interface Slot {
@@ -52,6 +65,8 @@ interface Slot {
   remainingVenues: number;
   bookedGuests: number;
   maxGuests: number;
+  busyResourceIds?: string[];
+  takenSeats?: string[];
   isFull: boolean;
   isPast: boolean;
 }
@@ -137,10 +152,23 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
   const [selected, setSelected] = React.useState<Service | null>(initialService);
   const [selectedPlanId, setSelectedPlanId] = React.useState<string | null>(initialPlan?.id ?? null);
   const [date, setDate] = React.useState(() => restaurantDate());
+  const [endDate, setEndDate] = React.useState<string>(() => {
+    const d = new Date(`${restaurantDate()}T00:00:00.000Z`);
+    d.setUTCDate(d.getUTCDate() + 1);
+    return d.toISOString().slice(0, 10);
+  });
   const [slots, setSlots] = React.useState<Slot[]>([]);
   const [slotSummary, setSlotSummary] = React.useState<SlotSummary | null>(null);
+  const [rangeConflicts, setRangeConflicts] = React.useState<{ busyResourceIds: string[]; takenSeats: string[] }>({
+    busyResourceIds: [],
+    takenSeats: [],
+  });
   const [slotsLoading, setSlotsLoading] = React.useState(false);
   const [chosenSlot, setChosenSlot] = React.useState<Slot | null>(null);
+  const [selectedResourceId, setSelectedResourceId] = React.useState<string>("");
+  const [selectedSeats, setSelectedSeats] = React.useState<string[]>([]);
+  const [holdExpiresAt, setHoldExpiresAt] = React.useState<string | null>(null);
+  const holdSessionKeyRef = React.useRef<string>("");
   const [startMinutes, setStartMinutes] = React.useState<number | null>(
     initialService?.openingMinutes ?? null
   );
@@ -156,7 +184,7 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
     );
   });
   const [guests, setGuests] = React.useState(
-    initialService ? Math.min(2, initialService.capacity) : 2
+    initialService ? Math.max(initialService.minQuantity ?? 1, Math.min(2, initialService.capacity)) : 2
   );
   const [name, setName] = React.useState("");
   const [phone, setPhone] = React.useState("");
@@ -174,11 +202,27 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
   const chosenPlan = activePlans.find((p) => p.id === selectedPlanId) ?? null;
   // Plans longer than a day are memberships: no hourly slot is picked.
   const isLongPlan = (chosenPlan?.durationMinutes ?? 0) > 1440;
+  const isMultiDay = !isLongPlan && (selected?.bookingModel === "MULTI_DAY" || selected?.type === "ROOM");
   const serviceReadOnly = readOnly || (selected ? !selected.isBookable : false);
-  const currentPrice = chosenPlan ? Number(chosenPlan.price) : Number(selected?.price ?? 0);
+  const nightsCount = React.useMemo(() => {
+    if (!isMultiDay) return 1;
+    const s = new Date(`${date}T00:00:00.000Z`).getTime();
+    const e = new Date(`${endDate}T00:00:00.000Z`).getTime();
+    return Math.max(1, Math.round((e - s) / 86_400_000));
+  }, [isMultiDay, date, endDate]);
+  const currentPrice = chosenPlan
+    ? Number(chosenPlan.price)
+    : Number(selected?.price ?? 0) * (isMultiDay ? nightsCount : 1);
   const planDays = chosenPlan ? Math.round(chosenPlan.durationMinutes / 1440) : 0;
 
   const isRoom = selected?.type === "ROOM";
+  const serviceResources = React.useMemo(() => selected?.resources ?? [], [selected]);
+  const seatOptions = React.useMemo(
+    () => (selected?.allowSeatSelection && Array.isArray(selected?.seatsJson) ? selected.seatsJson : []),
+    [selected]
+  );
+  const minGuests = Math.max(1, selected?.minQuantity ?? 1);
+  const maxGuests = Math.min(selected?.capacity ?? 500, selected?.maxQuantity ?? 500);
   const openingMinutes = selected?.openingMinutes ?? 0;
   const closingMinutes = selected?.closingMinutes ?? 1440;
   // Plans shorter than a day have a fixed duration, so the end time follows the
@@ -216,6 +260,8 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
 
   const timeSelectionValid = isLongPlan
     ? true
+    : isMultiDay
+    ? endDate > date
     : isRoom
     ? !!chosenSlot && !chosenSlot.isFull && !chosenSlot.isPast
     : startMinutes != null &&
@@ -226,18 +272,55 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
       endMinutes <= closingMinutes &&
       endMinutes - startMinutes >= 30;
 
-  const loadSlots = React.useCallback(async (serviceId: string, forDate: string) => {
+  const ensureHoldSessionKey = React.useCallback(() => {
+    if (!holdSessionKeyRef.current) {
+      holdSessionKeyRef.current =
+        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+          ? `hold-${crypto.randomUUID()}`
+          : `hold-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+    return holdSessionKeyRef.current;
+  }, []);
+
+  const releaseHold = React.useCallback(async () => {
+    if (!holdSessionKeyRef.current) return;
+    const key = holdSessionKeyRef.current;
+    setHoldExpiresAt(null);
+    const qs = new URLSearchParams({
+      sessionKey: key,
+      ...(publicMode ? { slug: restaurant.slug } : { token: tableToken }),
+    });
+    await fetch(`/api/customer/bookings/hold?${qs.toString()}`, {
+      method: "DELETE",
+    }).catch(() => {});
+  }, [publicMode, restaurant.slug, tableToken]);
+
+  const loadSlots = React.useCallback(async (
+    serviceId: string,
+    forDate: string,
+    extra?: { startMinutes?: number; durationMinutes?: number; endDate?: string; endMinutes?: number }
+  ) => {
     setSlotsLoading(true);
     setChosenSlot(null);
     try {
-      const query = publicMode
-        ? `/api/customer/bookings/availability?slug=${restaurant.slug}&serviceId=${serviceId}&date=${forDate}`
-        : `/api/customer/bookings/availability?token=${tableToken}&serviceId=${serviceId}&date=${forDate}`;
-      const res = await fetch(query, { cache: "no-store" });
+      const qs = new URLSearchParams({
+        ...(publicMode ? { slug: restaurant.slug } : { token: tableToken }),
+        serviceId,
+        date: forDate,
+      });
+      if (extra?.startMinutes != null) qs.set("startMinutes", String(extra.startMinutes));
+      if (extra?.durationMinutes != null) qs.set("durationMinutes", String(extra.durationMinutes));
+      if (extra?.endDate) qs.set("endDate", extra.endDate);
+      if (extra?.endMinutes != null) qs.set("endMinutes", String(extra.endMinutes));
+      if (holdSessionKeyRef.current) qs.set("holdSessionKey", holdSessionKeyRef.current);
+
+      const res = await fetch(`/api/customer/bookings/availability?${qs.toString()}`, { cache: "no-store" });
       if (!res.ok) throw new Error();
       const data = await res.json();
       setSlots(data.slots ?? []);
       setSlotSummary(data.summary ?? null);
+      if (data.rangeConflicts) setRangeConflicts(data.rangeConflicts);
+      else setRangeConflicts({ busyResourceIds: [], takenSeats: [] });
     } catch {
       setSlots([]);
       setSlotSummary(null);
@@ -248,18 +331,22 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
   }, [publicMode, restaurant.slug, tableToken, lang, toast]);
 
   const selectService = (s: Service) => {
+    void releaseHold();
     const firstPlan = s.plans?.find((p) => p.isActive) ?? null;
     setSelected(s);
     setSelectedPlanId(firstPlan?.id ?? null);
-    setGuests(Math.min(2, s.capacity));
+    setSelectedResourceId("");
+    setSelectedSeats([]);
+    setGuests(Math.max(s.minQuantity ?? 1, Math.min(2, s.capacity)));
     setChosenSlot(null);
     const duration =
       firstPlan && firstPlan.durationMinutes < 1440 ? firstPlan.durationMinutes : s.slotDurationMinutes;
     setStartMinutes(s.openingMinutes);
     setEndMinutes(Math.min(s.openingMinutes + Math.max(30, duration), s.closingMinutes));
     const longPlan = (firstPlan?.durationMinutes ?? 0) > 1440;
-    if (s.isBookable && !readOnly && !longPlan) loadSlots(s.id, date);
-    else {
+    if (s.isBookable && !readOnly && !longPlan) {
+      loadSlots(s.id, date, { startMinutes: s.openingMinutes, durationMinutes: duration });
+    } else {
       setSlots([]);
       setSlotSummary(null);
     }
@@ -279,10 +366,21 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
 
     let bookingStart: number;
     let bookingDuration: number;
+    let bookingEndDate: string | undefined;
+    let bookingEndMinutes: number | undefined;
 
     if (isLongPlan) {
       bookingStart = selected.openingMinutes;
       bookingDuration = chosenPlan!.durationMinutes;
+    } else if (isMultiDay) {
+      if (endDate <= date) {
+        toast({ title: t(lang, "Check-out date must be after check-in", "चेक-आउट मिति चेक-इनपछि हुनुपर्छ"), variant: "destructive" });
+        return;
+      }
+      bookingStart = selected.openingMinutes;
+      bookingEndDate = endDate;
+      bookingEndMinutes = selected.openingMinutes;
+      bookingDuration = nightsCount * 1440;
     } else if (isRoom) {
       if (!chosenSlot) {
         toast({ title: t(lang, "Please pick a check-in time", "कृपया चेक-इन समय छान्नुहोस्"), variant: "destructive" });
@@ -331,41 +429,38 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
       bookingDuration = endMinutes - startMinutes;
     }
 
+    if (seatOptions.length > 0 && selectedSeats.length === 0) {
+      toast({ title: t(lang, "Please select your seat(s)", "कृपया सिट छान्नुहोस्"), variant: "destructive" });
+      return;
+    }
+
     if (!name.trim() || !phone.trim()) {
       toast({ title: t(lang, "Fill in name, phone and a time slot", "नाम, फोन र समय छान्नुहोस्"), variant: "destructive" });
       return;
     }
     setSubmitting(true);
     try {
+      const commonPayload = {
+        serviceId: selected.id,
+        bookingDate: date,
+        startMinutes: bookingStart,
+        durationMinutes: bookingDuration,
+        ...(bookingEndDate ? { endDate: bookingEndDate, endMinutes: bookingEndMinutes } : {}),
+        contactName: name.trim(),
+        contactPhone: phone.trim(),
+        guests: seatOptions.length > 0 ? Math.max(guests, selectedSeats.length) : guests,
+        note: note.trim() || undefined,
+        planId: chosenPlan?.id,
+        ...(selectedResourceId ? { selectedResourceId } : {}),
+        ...(selectedSeats.length > 0 ? { seatNumbers: selectedSeats } : {}),
+        ...(holdSessionKeyRef.current ? { holdSessionKey: holdSessionKeyRef.current } : {}),
+      };
       const res = await fetch("/api/customer/bookings" + (publicMode ? "/public" : ""), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(publicMode
-          ? {
-              slug: restaurant.slug,
-              serviceId: selected.id,
-              bookingDate: date,
-              startMinutes: bookingStart,
-              durationMinutes: bookingDuration,
-              contactName: name.trim(),
-              contactPhone: phone.trim(),
-              guests,
-              note: note.trim() || undefined,
-              planId: chosenPlan?.id,
-            }
-          : {
-              token: tableToken,
-              serviceId: selected.id,
-              bookingDate: date,
-              startMinutes: bookingStart,
-              durationMinutes: bookingDuration,
-              contactName: name.trim(),
-              contactPhone: phone.trim(),
-              guests,
-              note: note.trim() || undefined,
-              sessionId: sessionId ?? undefined,
-              planId: chosenPlan?.id,
-            }),
+          ? { slug: restaurant.slug, ...commonPayload }
+          : { token: tableToken, sessionId: sessionId ?? undefined, ...commonPayload }),
       });
       if (res.ok) {
         toast({
@@ -612,34 +707,67 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
                 </div>
               )}
 
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-                  <CalendarDays className="w-3.5 h-3.5" /> {isLongPlan ? t(lang, "Start date", "सुरु मिति") : t(lang, "Date", "मिति")}
-                </label>
-                <input
-                  type="date"
-                  value={date}
-                  min={restaurantDate()}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setDate(next);
-                    setChosenSlot(null);
-                    if (selected && !isLongPlan) {
-                      const duration =
-                        chosenPlan && chosenPlan.durationMinutes < 1440
-                          ? chosenPlan.durationMinutes
-                          : selected.slotDurationMinutes;
-                      setStartMinutes(selected.openingMinutes);
-                      setEndMinutes(
-                        Math.min(selected.openingMinutes + Math.max(30, duration), selected.closingMinutes)
-                      );
-                    }
-                    if (selected?.isBookable && !readOnly && !isLongPlan) {
-                      loadSlots(selected.id, next);
-                    }
-                  }}
-                  className="w-full rounded-lg border border-border px-3 py-2 text-sm"
-                />
+              <div className={isMultiDay ? "grid grid-cols-1 sm:grid-cols-2 gap-3" : "space-y-1.5"}>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
+                    <CalendarDays className="w-3.5 h-3.5" />
+                    {isMultiDay ? t(lang, "Check-in date", "चेक-इन मिति") : isLongPlan ? t(lang, "Start date", "सुरु मिति") : t(lang, "Date", "मिति")}
+                  </label>
+                  <input
+                    type="date"
+                    value={date}
+                    min={restaurantDate()}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setDate(next);
+                      setChosenSlot(null);
+                      if (endDate <= next) {
+                        const d = new Date(`${next}T00:00:00.000Z`);
+                        d.setUTCDate(d.getUTCDate() + 1);
+                        setEndDate(d.toISOString().slice(0, 10));
+                      }
+                      if (selected && !isLongPlan) {
+                        const duration =
+                          chosenPlan && chosenPlan.durationMinutes < 1440
+                            ? chosenPlan.durationMinutes
+                            : selected.slotDurationMinutes;
+                        setStartMinutes(selected.openingMinutes);
+                        setEndMinutes(
+                          Math.min(selected.openingMinutes + Math.max(30, duration), selected.closingMinutes)
+                        );
+                      }
+                      if (selected?.isBookable && !readOnly && !isLongPlan) {
+                        loadSlots(selected.id, next);
+                      }
+                    }}
+                    className="w-full rounded-lg border border-border px-3 py-2 text-sm"
+                  />
+                </div>
+                {isMultiDay && (
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
+                      <CalendarDays className="w-3.5 h-3.5" /> {t(lang, "Check-out date", "चेक-आउट मिति")} ({nightsCount} {t(lang, nightsCount === 1 ? "night" : "nights", "रात")})
+                    </label>
+                    <input
+                      type="date"
+                      value={endDate}
+                      min={date}
+                      onChange={(e) => {
+                        const nextEnd = e.target.value;
+                        setEndDate(nextEnd);
+                        if (selected?.isBookable && !readOnly && nextEnd > date) {
+                          loadSlots(selected.id, date, {
+                            startMinutes: selected.openingMinutes,
+                            durationMinutes: Math.max(1440, Math.round((new Date(`${nextEnd}T00:00:00.000Z`).getTime() - new Date(`${date}T00:00:00.000Z`).getTime()) / 60_000)),
+                            endDate: nextEnd,
+                            endMinutes: selected.openingMinutes,
+                          });
+                        }
+                      }}
+                      className="w-full rounded-lg border border-border px-3 py-2 text-sm"
+                    />
+                  </div>
+                )}
               </div>
 
               {serviceReadOnly ? (
@@ -661,6 +789,20 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
                         lang,
                         `${chosenPlan!.name} membership starts on the selected date and runs for ${planDays} days.`,
                         `${chosenPlan!.name} सदस्यता छानिएको मितिबाट ${planDays} दिनसम्म चल्छ।`
+                      )}
+                    </div>
+                  ) : isMultiDay ? (
+                    <div className="rounded-xl bg-muted/50 border border-border p-4 text-sm space-y-1">
+                      <p className="font-semibold text-foreground">
+                        {t(lang, `Stay summary: ${date} → ${endDate} (${nightsCount} ${nightsCount === 1 ? "night" : "nights"})`, `बसाइ विवरण: ${date} → ${endDate} (${nightsCount} रात)`)}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {t(lang, `Check-in from ${minutesToLabel(selected.openingMinutes)} · Total ${restaurant.currency} ${currentPrice.toFixed(2)}`, `चेक-इन ${minutesToLabel(selected.openingMinutes)} बाट · कुल ${restaurant.currency} ${currentPrice.toFixed(2)}`)}
+                      </p>
+                      {endDate <= date && (
+                        <p className="text-xs text-[#DC2626] font-medium">
+                          {t(lang, "Check-out date must be after check-in date.", "चेक-आउट मिति चेक-इन मितिपछि हुनुपर्छ।")}
+                        </p>
                       )}
                     </div>
                   ) : (
@@ -840,13 +982,129 @@ export default function BookClient({ restaurant, tableToken = "", sessionId = nu
                     </div>
                   )}
 
+                  {serviceResources.length > 0 && (
+                    <div className="space-y-1.5">
+                      <label className="text-xs font-medium text-muted-foreground">
+                        {t(lang, "Preferred room / specialist / table (optional)", "कोठा / विशेषज्ञ / टेबल छान्नुहोस् (वैकल्पिक)")}
+                      </label>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedResourceId("")}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                            !selectedResourceId
+                              ? "bg-primary text-primary-foreground border-primary"
+                              : "border-border text-foreground hover:bg-muted/40"
+                          }`}
+                        >
+                          {t(lang, "Any available", "कुनै पनि उपलब्ध")}
+                        </button>
+                        {serviceResources.map((resItem) => {
+                          const busySet = new Set(
+                            chosenSlot?.busyResourceIds ?? rangeConflicts.busyResourceIds
+                          );
+                          const isBusy = busySet.has(resItem.id);
+                          const active = selectedResourceId === resItem.id;
+                          return (
+                            <button
+                              key={resItem.id}
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setSelectedResourceId(resItem.id)}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                                isBusy
+                                  ? "border-border bg-muted text-muted-foreground line-through opacity-60 cursor-not-allowed"
+                                  : active
+                                  ? "bg-primary text-primary-foreground border-primary"
+                                  : "border-border text-foreground hover:border-primary/40"
+                              }`}
+                            >
+                              {resItem.name}
+                              <span className="ml-1 opacity-75">({resItem.capacity})</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {seatOptions.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-medium text-muted-foreground">
+                          {t(lang, "Select seats / spots", "सिट / स्थान छान्नुहोस्")}
+                        </label>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            if (!selected || startMinutes == null || endMinutes == null) return;
+                            const key = ensureHoldSessionKey();
+                            const res = await fetch("/api/customer/bookings/hold", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                ...(publicMode ? { slug: restaurant.slug } : { token: tableToken }),
+                                serviceId: selected.id,
+                                sessionKey: key,
+                                bookingDate: date,
+                                startMinutes: isMultiDay ? selected.openingMinutes : startMinutes,
+                                durationMinutes: isMultiDay ? nightsCount * 1440 : Math.max(30, endMinutes - startMinutes),
+                                ...(isMultiDay ? { endDate, endMinutes: selected.openingMinutes } : {}),
+                                quantity: Math.max(guests, selectedSeats.length || 1),
+                                selectedResourceId: selectedResourceId || null,
+                                seatNumbers: selectedSeats,
+                              }),
+                            });
+                            const body = await res.json().catch(() => ({}));
+                            if (res.ok && body.expiresAt) {
+                              setHoldExpiresAt(body.expiresAt);
+                              toast({ title: t(lang, "Selection held for 5 minutes", "छनोट ५ मिनेटका लागि सुरक्षित गरियो"), variant: "success" });
+                            } else {
+                              toast({ title: body.error || t(lang, "Could not hold selection", "सिट सुरक्षित गर्न सकिएन"), variant: "destructive" });
+                            }
+                          }}
+                          className="text-[11px] font-medium text-primary-text hover:underline"
+                        >
+                          {holdExpiresAt ? t(lang, "Refresh 5m hold", "होल्ड थप्नुहोस्") : t(lang, "Hold selection (5 min)", "५ मिनेट सुरक्षित गर्नुहोस्")}
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {seatOptions.map((seat) => {
+                          const taken = new Set(chosenSlot?.takenSeats ?? rangeConflicts.takenSeats).has(seat);
+                          const picked = selectedSeats.includes(seat);
+                          return (
+                            <button
+                              key={seat}
+                              type="button"
+                              disabled={taken}
+                              onClick={() =>
+                                setSelectedSeats((prev) =>
+                                  prev.includes(seat) ? prev.filter((s) => s !== seat) : [...prev, seat]
+                                )
+                              }
+                              className={`min-w-[2.5rem] px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                                taken
+                                  ? "border-border bg-muted text-muted-foreground line-through opacity-55 cursor-not-allowed"
+                                  : picked
+                                  ? "bg-primary text-primary-foreground border-primary"
+                                  : "border-border bg-background text-foreground hover:border-primary/50"
+                              }`}
+                            >
+                              {seat}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="space-y-1.5">
                     <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5"><Users className="w-3.5 h-3.5" /> {t(lang, "Guests", "जना")}</label>
                     <div className="flex items-center gap-3">
-                      <button onClick={() => setGuests((g) => Math.max(1, g - 1))} className="w-9 h-9 rounded-lg border border-border text-muted-foreground font-bold">−</button>
+                      <button onClick={() => setGuests((g) => Math.max(minGuests, g - 1))} className="w-9 h-9 rounded-lg border border-border text-muted-foreground font-bold">−</button>
                       <span className="w-10 text-center font-bold text-foreground">{guests}</span>
-                      <button onClick={() => setGuests((g) => Math.min(selected.capacity, g + 1))} className="w-9 h-9 rounded-lg border border-border text-muted-foreground font-bold">+</button>
-                      <span className="text-xs text-muted-foreground">{t(lang, `max ${selected.capacity}`, `धेरैमा ${selected.capacity}`)}</span>
+                      <button onClick={() => setGuests((g) => Math.min(maxGuests, g + 1))} className="w-9 h-9 rounded-lg border border-border text-muted-foreground font-bold">+</button>
+                      <span className="text-xs text-muted-foreground">{t(lang, `min ${minGuests} · max ${maxGuests}`, `न्यूनतम ${minGuests} · धेरैमा ${maxGuests}`)}</span>
                     </div>
                   </div>
 
