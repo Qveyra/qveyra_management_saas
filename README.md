@@ -240,7 +240,7 @@ These findings combine a code review with authenticated owner walkthroughs and p
 ## Technology and project layout
 
 - Next.js App Router, React, TypeScript, and Tailwind CSS
-- Prisma ORM and PostgreSQL (Supabase deployment)
+- Prisma ORM and PostgreSQL 17 (`menu-saas-postgres` on the home server; migrated from Supabase on 2026-12-31)
 - NextAuth authentication
 - Zod request validation
 - Vitest tests

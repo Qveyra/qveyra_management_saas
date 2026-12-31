@@ -34,6 +34,7 @@ Priority:
 3. Define soft-delete/permanent-delete/retention policy.
 4. Audit transactions and races for orders, bookings, sessions, transfers and payments.
 5. Document backups, restore and rollback.
+   - **Tomorrow's task (2027-01-01):** production Postgres now runs locally on `amanserver` (`menu-saas-postgres`, DB `menu_saas`, migrated from Supabase on 2026-12-31), so add `/srv/menu-saas/backup-postgres.sh` (`pg_dump -Fc`, 14-day retention, `deploy` crontab), verify a `pg_restore` into a disposable DB, and copy encrypted dumps off-server; keep Supabase rollback credentials until verified. See `Amanservermigration.md` §9.
 
 ## Phase 4 — Feature verification
 

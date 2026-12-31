@@ -9,6 +9,8 @@
 > - Do **not** remove application files, databases, backups, or containers. Only logs / OS-level tuning and network paths are in scope.
 > - Implement **one task at a time**, run its verification check, and record the result before moving to the next.
 > - Anything needing `sudo` on the server or router access is flagged explicitly.
+>
+> **Update 2026-12-31 — menu-saas DB moved off Supabase to the home server:** the Singapore round trip (~0.44 s on local `/api/health`, 1.8 s public) was the main remaining app-side gap. The full Supabase `public` dataset (14 MB / 25 tables) was restored into `menu-saas-postgres` (`postgres:17-alpine`, DB `menu_saas`) with exact row-count match. Local `/api/health` **0.44 s → 0.012 s**; public `https://menu.qveyra.com/api/health` **1.82 s → 0.09–0.17 s**; `/` 0.18 s; superadmin login verified. Supabase retained for rollback. F4 (Redis/query caching) is no longer needed for the Supabase round trip. **Tomorrow's task (2027-01-01):** daily `pg_dump` backups for the local Postgres (see `Amanservermigration.md` §9).
 
 ---
 

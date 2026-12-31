@@ -24,11 +24,12 @@
 | Ubuntu prep (deploy user, Docker, UFW, GHCR login) | ✅ Done | `deploy` user in `docker` group; swap file not verified |
 | Tailscale in GitHub Actions | ✅ Done | `tailscale/github-action@v4` + OAuth client (`tag:ci`) + ACL `tag:ci → 100.66.39.107:22` |
 | `menu-saas` CI/CD → GHCR → home server | ✅ Done | `sha-ad25d10` live; `https://menu.qveyra.com/api/health` → `200 {"ok":true,"db":"up"}` |
-| Prisma migrations from container | ✅ Done | Full `node_modules` in runtime image; `DIRECT_URL` derived to Supabase IPv4 session pooler (`:5432`) because `db.*.supabase.co:5432` is IPv6-only/flaky |
+| Prisma migrations from container | ✅ Done | Full `node_modules` in runtime image; `scripts/deploy-server.sh` passes `DIRECT_URL` to `prisma migrate deploy` before replacing the app |
 | `menu-saas` daily-reset cron | ✅ Done | `/srv/menu-saas/run-daily-reset.sh` in `deploy`'s crontab (`CRON_TZ=UTC`, `15 19 * * *`); tested OK; Vercel cron disabled `2026-12-27T14:05Z` |
 | TrackIt repo Dockerfiles + CI/CD | ✅ Done | `6fbb269` on `dev`, merged to `main` via PR #1 (`1105a91`); production `main` deploy `52120279603` passed |
 | TrackIt server stack + Mongo replica set | ✅ Done | `mongo` + `rs0` (fresh DB approved by TrackIt owner — no data migration), `trackit-api`, `trackit-web` live at `https://trackit.qveyra.com` (`/health` 200, `/` 200); superadmin seeded |
-| Daily backups | ✅ Done | Mongo `mongodump` + 14-day retention at 18:30 UTC; Supabase handles Postgres backups |
+| **menu-saas Postgres → home server (2026-12-31)** | ✅ Done | Full Supabase `public` dump (14 MB / 25 tables) restored into local `postgres:17-alpine` (`menu-saas-postgres`, DB `menu_saas`); exact row-count match, login verified; Supabase kept as rollback |
+| Daily backups | ✅ Done (Mongo) / ⬜ **Tomorrow** (Postgres) | Mongo `mongodump` + 14-day retention at 18:30 UTC; local Postgres backup + off-server copy is tomorrow's task (see §9) |
 | Vercel cutover + mobile-data check | ✅ Done | Phone mobile-data check passed for both domains; `menu-saas` Vercel cron disabled (`disabledAt` set), no Vercel custom domains; TrackIt's Vercel data not needed (fresh DB approved) |
 | Final optional hardening | ⬜ Deferred / future changes | Real Resend key, copy backups off-server, required reviewers on `home-server`, disconnect Vercel auto-deploys; QR URLs generated on the fly (no stored Vercel URLs to fix) |
 
@@ -291,8 +292,8 @@ sudo -u deploy docker login ghcr.io --username '<github-username>' --password-st
 
 ### 3.1 What already exists in the repo (no new Dockerfile needed) ✅
 - `Dockerfile` — Node 22 Alpine, 3-stage, `output: "standalone"`, carries **full `node_modules`** so `prisma migrate deploy` has all transitive deps (`@prisma/config` → `effect`), healthcheck on `/api/health`.
-- `docker-compose.yml` — `app` on `127.0.0.1:3000`, private `redis:7-alpine` (atomic login throttling), optional `local-db` Postgres profile.
-- `scripts/deploy-server.sh` — sources `.env` + `deploy.env`, derives `DIRECT_URL` to Supabase's IPv4 session pooler (`:5432`), pulls image, runs `prisma migrate deploy` **from the pulled image**, replaces app, polls `/api/health` (30×2s), prunes dangling images. Delivered to the server as base64 over SSH by CI (avoids `appleboy/scp-action` container issues).
+- `docker-compose.yml` — `app` on `127.0.0.1:3000`, private `redis:7-alpine` (atomic login throttling), `postgres:17-alpine` (`menu-saas-postgres`, `127.0.0.1:5432`, volume `postgres_data`); `app` depends on `postgres` health.
+- `scripts/deploy-server.sh` — sources `.env` + `deploy.env`, pulls image, runs `prisma migrate deploy` **from the pulled image** using `DIRECT_URL`, replaces app, polls `/api/health` (30×2s), prunes dangling images. Delivered to the server as base64 over SSH by CI (avoids `appleboy/scp-action` container issues).
 - `.github/workflows/ci.yml` — lint, typecheck, `npm test`, build, Docker build validation.
 - `.github/workflows/deploy.yml` — builds & pushes `sha-<commit>` to GHCR, connects to Tailscale, `actions/checkout@v4`, then SSH-deploys via `deploy-server.sh`.
 
@@ -343,9 +344,12 @@ npx web-push generate-vapid-keys   # ONLY if you do not already have VAPID keys
 ```
 On the server, create `/srv/menu-saas/.env` (`chmod 600`):
 ```dotenv
-# Database: keep the current Supabase URLs (see 3.4)
-DATABASE_URL=postgresql://postgres.yqwuswzrgatbkfymgejl:%40man.45.12345@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres
-DIRECT_URL=postgresql://postgres:%40man.45.12345@db.yqwuswzrgatbkfymgejl.supabase.co:5432/postgres  # ignored by deploy script
+# Database: local Postgres on amanserver (see 3.4); Supabase saved in .env.supabase.rollback
+DATABASE_URL=postgresql://postgres:<POSTGRES_PASSWORD>@postgres:5432/menu_saas?connection_limit=5
+DIRECT_URL=postgresql://postgres:<POSTGRES_PASSWORD>@postgres:5432/menu_saas
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=<strong hex password>
+POSTGRES_DB=menu_saas
 
 AUTH_SECRET=<openssl rand -base64 32>
 TRUST_PROXY=true
@@ -375,9 +379,12 @@ chmod 600 /srv/menu-saas/deploy.env
 ```
 `deploy.env` is rewritten by CI on every deploy.
 
-### 3.4 Database choice ✅ (Supabase kept)
-- **Supabase is active.** `DATABASE_URL` uses the transaction pooler (`:6543`, IPv4). `db.*.supabase.co:5432` is IPv6-only and unreliable from Docker bridges, so `scripts/deploy-server.sh` derives `DIRECT_URL` from `DATABASE_URL` by swapping `:6543/` → `:5432/` (Supabase's **IPv4 session pooler**) and passes it via `docker compose run -e DIRECT_URL=...`. Migrations succeeded with "No pending migrations to apply."
-- **Optional: move Postgres onto Aman's server.** Start the `local-db` profile once (`docker compose --profile local-db up -d postgres`), import a `pg_dump` from Supabase, and set both URLs to `postgresql://postgres:<password>@127.0.0.1:5432/menu_saas` (from inside Docker use the service name `postgres:5432` if the app joins that network — note the profile keeps Postgres bound to `127.0.0.1` on the host, so first decide whether to add the app to the same Compose network or use a managed DB). **Do this only after rehearsing on a copy** — Supabase is safer for a home server.
+### 3.4 Database choice ✅ (migrated to home server on 2026-12-31)
+- **Local Postgres is now active:** `menu-saas-postgres` (`postgres:17-alpine`, matching the Supabase 17.6 source), DB `menu_saas`, persistent volume `menu-saas_postgres_data`, bound to `127.0.0.1:5432` on the host; app connects over the Compose network at `postgres:5432`. `app` has `depends_on: postgres: service_healthy`. No `local-db` profile or Supabase pooler needed anymore.
+- **Migration performed (zero data loss):** with the app briefly stopped, `pg_dump -Fc --no-owner --no-privileges -n public "$SUPABASE_DIRECT_URL"` → `pg_restore --clean --if-exists` into local Postgres; all 25 `public` tables matched row-for-row (e.g. `User` 9, `Restaurant` 8, `MenuItem` 224, `Order` 2, `_prisma_migrations` 23), `prisma migrate deploy` reported "No pending migrations to apply", and superadmin login (`admin@menusaas.com`) + public pages verified.
+- **Performance result:** local `/api/health` **0.44 s → 0.012 s**, public `https://menu.qveyra.com/api/health` **1.82 s → 0.09–0.17 s**. Same latency class as TrackIt/Chowk now; remaining delay is the Cloudflare tunnel leg.
+- **Rollback:** Supabase project `yqwuswzrgatbkfymgejl` is untouched and its credentials are preserved in `/srv/menu-saas/.env.supabase.rollback` (mode `600`) plus `.env.bak-supabase-cutover-*`. To roll back, restore those `DATABASE_URL`/`DIRECT_URL` lines into `.env` and `docker compose up -d --force-recreate --no-deps app`.
+- **Tradeoff:** DB now shares the home server's fate with TrackIt/Chowk, so **local Postgres backups are mandatory** — scheduled as tomorrow's task (§9).
 
 ### 3.5 Rehome the Vercel cron ✅
 `vercel.json` schedules `GET /api/cron/daily-reset` at `15 19 * * *`. Installed on the server at the same UTC time:
@@ -876,7 +883,7 @@ No Prisma-style migrations exist: Mongoose schemas are code-defined, and `backfi
 For **both** apps, in order:
 1. Deploy on Aman's server and verify locally (`curl -H 'Host: menu.qveyra.com' http://127.0.0.1:18080/...`), then verify through the tunnel/domain from a phone on mobile data.
 2. **Data:**
-   - `menu-saas`: Supabase Postgres is external, so both Vercel and the server already point to the same DB; no import needed. If moving Postgres to the server, do a rehearsed `pg_dump`/restore first.
+   - `menu-saas`: Postgres was migrated from Supabase to `menu-saas-postgres` on the home server (2026-12-31); Vercel is no longer connected to production data.
    - `TrackIt`: ✅ **Fresh DB approved by the TrackIt owner** — no migration from Aarogya's Vercel (`aarogyaojhas-projects/track-it-web`) needed. (Reference if ever needed: `mongodump --uri="<source-uri>" --out=/tmp/trackit-dump` + `mongorestore --uri="mongodb://mongo:27017/trackit?replicaSet=rs0" /tmp/trackit-dump/trackit`.)
 3. **DNS cutover:** point `menu.qveyra.com` and `trackit.qveyra.com` to the tunnel/public IP. Keep Vercel running for a short soak period; you can set Vercel's domain to redirect to the new domain so old links/QRs don't die.
 4. ✅ **Vercel cron disabled** (`aman-mahatos-projects/menu-saas`, `2026-12-27T14:05Z`, persists across deploys/rollbacks); auto-deploys still enabled (optional to disconnect). No custom domains on Vercel, so no DNS/redirect cleanup needed.
@@ -887,7 +894,7 @@ For **both** apps, in order:
 
 ## 6. Backups, security, and operations
 
-- **Daily Postgres backup (menu-saas)** — if using local Postgres, run `node scripts/backup-db.mjs` from the repo with `PG_PASSWORD` etc., or `pg_dump` via cron; copy dumps off the server (e.g. encrypted to cloud storage). If using Supabase, use its scheduled backups/exports.
+- **Daily Postgres backup (menu-saas) — ⬜ TOMORROW'S TASK (2027-01-01):** local Postgres is now production, so Supabase no longer handles backups. Add `/srv/menu-saas/backup-postgres.sh` (`750 deploy:deploy`) using `docker exec menu-saas-postgres pg_dump -U postgres -Fc menu_saas`, 14-day retention, cron in `deploy`'s crontab, verify restore into a disposable DB, and copy encrypted dumps off-server. `scripts/backup-db.mjs` and `scripts/restore-db.mjs` in the repo already implement the same custom-format pattern.
 - **Daily Mongo backup (TrackIt) ✅** — `/srv/trackit/backup-mongo.sh` (owned `deploy:deploy`, mode `750`, starts with `cd /srv/trackit`) runs `mongodump` inside `trackit-mongo`, `docker cp`s it to `/srv/trackit/backups`, tars it, and deletes archives older than 14 days. Tested OK (2.0K `.tar.gz`). Scheduled in **`deploy`'s crontab** at `30 18 * * *` (`CRON_TZ=UTC`).
   > Both cron jobs (daily reset at `15 19 * * *` and Mongo backup at `30 18 * * *`, `CRON_TZ=UTC`) live in **`deploy`'s crontab** — the earlier daily-reset entry in `amanserver`'s crontab was removed because the script is `750 deploy:deploy` and would have failed as `amanserver`.
   > TODO: copy backups off-server (e.g. encrypted to cloud storage) and periodically test `mongorestore` into a disposable DB.
@@ -931,7 +938,21 @@ For **both** apps, in order:
 9. [x] **Cron + backups**: menu-saas daily reset (`15 19 UTC`) and TrackIt Mongo dump (`30 18 UTC`, 14-day retention), both in `deploy`'s crontab.
 10. [x] **TrackIt `dev` → `main`**: PR #1 merged; production deploy from `main` active.
 11. [x] **TrackIt data decision**: TrackIt owner approved a fresh Mongo DB — no migration from his Vercel deployment.
-12. [ ] **Future changes / optional (kept in plan)**: real `RESEND_API_KEY`, off-server backup copy, required reviewers on `home-server`, disconnect Vercel auto-deploys.
+12. [x] **menu-saas Postgres → home server (2026-12-31)**: local `postgres:17-alpine` (`menu-saas-postgres`), full Supabase `public` data restored with exact row-count match, app + Prisma migrations + login verified, Supabase preserved for rollback (§3.4).
+13. [ ] **TOMORROW (2027-01-01) — local Postgres backups**: `/srv/menu-saas/backup-postgres.sh` (`pg_dump -Fc`, 14-day retention, `deploy` crontab), verified restore, and encrypted off-server copy. Details in §9.
+14. [ ] **Future changes / optional (kept in plan)**: real `RESEND_API_KEY`, off-server backup copy for Mongo too, required reviewers on `home-server`, disconnect Vercel auto-deploys.
     - QR check: menu-saas QR URLs are **generated in the browser** from `window.location.origin` + `qrToken` (`src/app/admin/tables/TablesClient.tsx`, `src/components/admin/TablesClient.tsx`), **not stored in Postgres**. So there's nothing to regenerate in the DB; only already-printed/downloaded QR posters from the Vercel era would still point to the old domain — re-download them from `https://menu.qveyra.com/admin/tables` (same `qrToken`s). TrackIt has no pre-existing data on the new Mongo.
 
-**Everything in the migration plan is done; item 12 is kept as future optional improvements.**
+---
+
+## 9. Tomorrow's task (2027-01-01) — backups for local menu-saas Postgres
+
+Now that `menu_saas` lives on `amanserver` alongside `trackit` and `chowk` Mongo, **all three databases are on one home server**, so backups must be owned by us (Supabase no longer provides them).
+
+- [ ] Create `/srv/menu-saas/backup-postgres.sh` (`750 deploy:deploy`, `cd /srv/menu-saas`): `docker exec menu-saas-postgres pg_dump -U postgres -Fc menu_saas` → `/srv/menu-saas/backups/menu-saas-<stamp>.dump`, delete archives older than 14 days. `scripts/backup-db.mjs` already implements this pattern.
+- [ ] Schedule in **`deploy`'s crontab** (`CRON_TZ=UTC`, e.g. `20 18 * * *`), alongside existing TrackIt (`30 18`) and Chowk (`45 18`) Mongo dumps.
+- [ ] Run once manually and test `pg_restore` into a disposable DB to prove the backup is valid.
+- [ ] Copy encrypted dumps off the home server (cloud storage / second machine) — also covers the existing Mongo backups (TODO from §6).
+- [ ] Keep Supabase (`/srv/menu-saas/.env.supabase.rollback`) until backups and off-server copies are verified.
+
+**All production app deployment steps are done; item 13 (backups) is tomorrow's priority.**
