@@ -2,9 +2,8 @@ import { cn } from "@/lib/utils";
 import { BRAND } from "@/lib/brand-config";
 
 /**
- * Qveyra brand mark (temporary raster logo) + wordmark.
- * Built as a single component so swapping to the final SVG is one change.
- * TODO(brand): replace /brand/Qveyra-icon.png with final SVG mark when ready.
+ * Qveyra brand mark.
+ * Uses the same mark as Chowk/TrackIt for consistency across products.
  */
 export function BrandMark({
   className,
@@ -22,7 +21,7 @@ export function BrandMark({
   return (
     <div className={cn("flex items-center gap-3", className)}>
       <img
-        src="/brand/Qveyra-icon.png"
+        src="/brand/qveyra-mark.png"
         alt={`${BRAND.name} logo`}
         width={36}
         height={36}

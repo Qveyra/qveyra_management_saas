@@ -55,25 +55,40 @@ export default function CustomersClient({ slug, name, language, orderingEnabled,
   const load = React.useCallback(async () => {
     setLoading(true);
     try {
-      const response = await fetch(`/api/admin/customers?q=${encodeURIComponent(query)}`);
+      const response = await fetch(`/api/admin/customers?q=${encodeURIComponent(query)}`, { cache: "no-store" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not load customers");
-      setCustomers(data);
-    } catch (error) { toast({ title: error instanceof Error ? error.message : "Could not load customers", variant: "destructive" }); }
-    finally { setLoading(false); }
+      setCustomers(Array.isArray(data) ? data : []);
+    } catch (error) {
+      toast({ title: error instanceof Error ? error.message : "Could not load customers", variant: "destructive" });
+    } finally { setLoading(false); }
   }, [query, toast]);
   React.useEffect(() => { const timer = window.setTimeout(() => void load(), 180); return () => window.clearTimeout(timer); }, [load]);
 
   const add = async (event: React.FormEvent) => {
     event.preventDefault(); setSaving(true);
     try {
-      const response = await fetch("/api/admin/customers", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(form) });
+      const payload = {
+        name: form.name.trim(),
+        phone: form.phone.trim(),
+        email: form.email.trim(),
+        address: form.address.trim(),
+        notes: form.notes.trim(),
+      };
+      const response = await fetch("/api/admin/customers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not add customer");
       setForm(emptyForm);
-      toast({ title: "Customer added", variant: "success" }); await load();
-    } catch (error) { toast({ title: error instanceof Error ? error.message : "Could not add customer", variant: "destructive" }); }
-    finally { setSaving(false); }
+      setCustomers((prev) => [data as Customer, ...prev.filter((c) => c.id !== data.id)]);
+      toast({ title: "Customer added", variant: "success" });
+      void load();
+    } catch (error) {
+      toast({ title: error instanceof Error ? error.message : "Could not add customer", variant: "destructive" });
+    } finally { setSaving(false); }
   };
 
   const toggle = async (customer: Customer) => {
@@ -129,7 +144,7 @@ export default function CustomersClient({ slug, name, language, orderingEnabled,
         <label className="block text-sm">Email<Input type="email" className="mt-1" value={form.email} onChange={e => setForm({ ...form, email: e.target.value })}/></label>
         <label className="block text-sm">Delivery address<Input className="mt-1" value={form.address} onChange={e => setForm({ ...form, address: e.target.value })}/></label>
         <label className="block text-sm">Notes<Input className="mt-1" value={form.notes} onChange={e => setForm({ ...form, notes: e.target.value })}/></label>
-        <Button disabled={saving} className="w-full">{saving ? "Saving…" : "Add customer"}</Button>
+        <Button type="submit" disabled={saving} className="w-full">{saving ? "Saving…" : "Add customer"}</Button>
       </form></CardContent></Card>
       <Card><CardHeader><CardTitle className="text-base flex items-center gap-2"><Users className="w-4 h-4"/>Customer list</CardTitle><div className="relative mt-3"><Search className="absolute left-3 top-2.5 w-4 h-4 text-muted-foreground"/><Input className="pl-9" placeholder="Search name or mobile" value={query} onChange={e => setQuery(e.target.value)}/></div></CardHeader><CardContent>
         {loading ? <p className="py-8 text-center text-sm text-muted-foreground">Loading customers…</p> : customers.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No customers found. Add your first customer to get started.</p> : <div className="divide-y">{customers.map(customer => (
