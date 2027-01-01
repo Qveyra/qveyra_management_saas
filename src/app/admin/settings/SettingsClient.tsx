@@ -19,6 +19,7 @@ import { LANGUAGE_OPTIONS, t } from "@/lib/i18n";
 import { BRAND_PALETTES } from "@/lib/brand";
 import { cn } from "@/lib/utils";
 import CustomerQrCard from "@/components/admin/CustomerQrCard";
+import ChowkIntegrationCard from "@/components/admin/ChowkIntegrationCard";
 
 const settingsSchema = z.object({
   name: z.string().min(1, "Name is required"),
@@ -426,6 +427,8 @@ export default function SettingsClient({ restaurant, redirectTo = "/admin", capa
         bookingEnabled={capabilities?.customerBookingEnabled ?? capabilities?.canManageBookings ?? false}
         showRegisterLink={capabilities?.canRegisterCustomers ?? false}
       />
+
+      <ChowkIntegrationCard slug={restaurant.slug} />
 
       <Card>
         <CardHeader>
