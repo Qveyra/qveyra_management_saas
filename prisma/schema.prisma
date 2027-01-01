@@ -62,6 +62,9 @@ model Restaurant {
   // Lightweight per-customer overrides (JSON blobs, no relational explosion)
   featureOverrides       String?
   limitOverrides         String?
+  // External API integration (e.g. Chowk storefront)
+  apiKeyHash             String?
+  apiKeyPrefix           String?
   categories             Category[]
   menuItems              MenuItem[]
   notifications          Notification[]
