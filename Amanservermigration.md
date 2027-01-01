@@ -939,20 +939,25 @@ For **both** apps, in order:
 10. [x] **TrackIt `dev` → `main`**: PR #1 merged; production deploy from `main` active.
 11. [x] **TrackIt data decision**: TrackIt owner approved a fresh Mongo DB — no migration from his Vercel deployment.
 12. [x] **menu-saas Postgres → home server (2026-12-31)**: local `postgres:17-alpine` (`menu-saas-postgres`), full Supabase `public` data restored with exact row-count match, app + Prisma migrations + login verified, Supabase preserved for rollback (§3.4).
-13. [ ] **TOMORROW (2027-01-01) — local Postgres backups**: `/srv/menu-saas/backup-postgres.sh` (`pg_dump -Fc`, 14-day retention, `deploy` crontab), verified restore, and encrypted off-server copy. Details in §9.
+13. [ ] **Next (tomorrow, 2027-01-02) — local Postgres backups on server**: `/srv/menu-saas/backup-postgres.sh` (`pg_dump -Fc`, 14-day retention, `deploy` crontab) + verified restore. Details in §9.
+14. [ ] **Monday 2027-01-04 — off-site backups to Cloudflare R2** (after ecom card renewal): create bucket `qveyra-backups`, 7-day lifecycle rule, scoped API token, `rclone`/`restic` cron from `amanserver` for menu-saas Postgres + TrackIt/Chowk Mongo, encrypted, with usage/billing alerts. Expected $0 (free tier 10GB/1M A/10M B/$0 egress). Details in §9.
 14. [ ] **Future changes / optional (kept in plan)**: real `RESEND_API_KEY`, off-server backup copy for Mongo too, required reviewers on `home-server`, disconnect Vercel auto-deploys.
     - QR check: menu-saas QR URLs are **generated in the browser** from `window.location.origin` + `qrToken` (`src/app/admin/tables/TablesClient.tsx`, `src/components/admin/TablesClient.tsx`), **not stored in Postgres**. So there's nothing to regenerate in the DB; only already-printed/downloaded QR posters from the Vercel era would still point to the old domain — re-download them from `https://menu.qveyra.com/admin/tables` (same `qrToken`s). TrackIt has no pre-existing data on the new Mongo.
 
 ---
 
-## 9. Tomorrow's task (2027-01-01) — backups for local menu-saas Postgres
+## 9. Next task — backups for local menu-saas Postgres (+ off-site copy)
 
 Now that `menu_saas` lives on `amanserver` alongside `trackit` and `chowk` Mongo, **all three databases are on one home server**, so backups must be owned by us (Supabase no longer provides them).
 
 - [ ] Create `/srv/menu-saas/backup-postgres.sh` (`750 deploy:deploy`, `cd /srv/menu-saas`): `docker exec menu-saas-postgres pg_dump -U postgres -Fc menu_saas` → `/srv/menu-saas/backups/menu-saas-<stamp>.dump`, delete archives older than 14 days. `scripts/backup-db.mjs` already implements this pattern.
 - [ ] Schedule in **`deploy`'s crontab** (`CRON_TZ=UTC`, e.g. `20 18 * * *`), alongside existing TrackIt (`30 18`) and Chowk (`45 18`) Mongo dumps.
 - [ ] Run once manually and test `pg_restore` into a disposable DB to prove the backup is valid.
-- [ ] Copy encrypted dumps off the home server (cloud storage / second machine) — also covers the existing Mongo backups (TODO from §6).
-- [ ] Keep Supabase (`/srv/menu-saas/.env.supabase.rollback`) until backups and off-server copies are verified.
+- [ ] **Off-site copy (Monday 2027-01-04) — Cloudflare R2** (S3-compatible, no AWS account; same Cloudflare account as `qveyra.com`). **Blocker:** ecom card expired, needs renewal at bank before activating R2 (payment method may be required to enable R2, but expected cost is $0 at our size).
+  - Plan: bucket `qveyra-backups` (private), R2 API token scoped to that bucket only, lifecycle rule expire objects after **7 days** (or 14), weekly cron on `amanserver` uploads **encrypted** dumps via `rclone`/`restic` (never from Mac).
+  - Pricing (Standard, monthly, ongoing): **10 GB storage free**, **1M Class A (write/list) ops free**, **10M Class B (read) ops free**, **$0 egress**; pay only overage. Our dumps are ~KB–MB (menu-saas DB ~14 MB total) so expected **$0/month**.
+  - Safeguards: 7-day lifecycle + local 14-day retention, small weekly schedule, Cloudflare billing/usage notifications, and a free success/fail alert (healthchecks.io or Telegram webhook). Do not store R2 secrets in git.
+  - Also copy existing TrackIt/Chowk Mongo dumps off-server to the same bucket (separate prefixes).
+- [ ] Keep Supabase (`/srv/menu-saas/.env.supabase.rollback`) until local + off-site backups and a restore test are verified.
 
-**All production app deployment steps are done; item 13 (backups) is tomorrow's priority.**
+**All production app deployment steps are done; next priorities are item 13 (local Postgres backup) then item 14 (R2 off-site backup, Monday after card renewal).**

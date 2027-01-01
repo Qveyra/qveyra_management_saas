@@ -34,7 +34,8 @@ Priority:
 3. Define soft-delete/permanent-delete/retention policy.
 4. Audit transactions and races for orders, bookings, sessions, transfers and payments.
 5. Document backups, restore and rollback.
-   - **Tomorrow's task (2027-01-01):** production Postgres now runs locally on `amanserver` (`menu-saas-postgres`, DB `menu_saas`, migrated from Supabase on 2026-12-31), so add `/srv/menu-saas/backup-postgres.sh` (`pg_dump -Fc`, 14-day retention, `deploy` crontab), verify a `pg_restore` into a disposable DB, and copy encrypted dumps off-server; keep Supabase rollback credentials until verified. See `Amanservermigration.md` §9.
+   - **Next (2027-01-02):** production Postgres now runs locally on `amanserver` (`menu-saas-postgres`, DB `menu_saas`, migrated from Supabase on 2026-12-31), so add `/srv/menu-saas/backup-postgres.sh` (`pg_dump -Fc`, 14-day retention, `deploy` crontab) and verify a `pg_restore` into a disposable DB.
+   - **Monday 2027-01-04 (after ecom card renewal):** off-site encrypted backups to Cloudflare R2 (`qveyra-backups`, 7-day lifecycle, scoped API token, `rclone`/`restic` cron from `amanserver`) for menu-saas Postgres + TrackIt/Chowk Mongo. R2 free tier is ongoing (10 GB / 1M Class A / 10M Class B / $0 egress) — expected $0 at our size; set billing/usage alerts. Keep Supabase rollback credentials until local+off-site restore is verified. See `Amanservermigration.md` §9.
 
 ## Phase 4 — Feature verification
 
